@@ -53,7 +53,7 @@ public class CompileProcessRunner {
      */
     public List<String> prepareCommand(Path javac, Path output, int release, String classpath, List<Path> sources)
             throws IOException {
-        return prepareCommand(javac, output, release, classpath, sources, null);
+        return prepareCommand(javac, output, release, classpath, sources, null, false);
     }
 
     /**
@@ -65,11 +65,12 @@ public class CompileProcessRunner {
      * @param classpath 原包和补丁类的编译路径
      * @param sources 明确参与编译的源码文件
      * @param lombokJar 本次任务从应用资源提取的 JAR，为空时禁用注解处理
+     * @param keepPackageInfo 补丁含包说明源码时始终生成对应的 class，供写回前校验
      * @return 可交给子进程执行的命令
      * @throws IOException 参数文件写入失败
      */
     List<String> prepareCommand(Path javac, Path output, int release, String classpath, List<Path> sources,
-                                Path lombokJar) throws IOException {
+                                Path lombokJar, boolean keepPackageInfo) throws IOException {
         List<String> arguments = new ArrayList<>();
         if (lombokJar == null) {
             arguments.add("-proc:none");
@@ -77,6 +78,9 @@ public class CompileProcessRunner {
             arguments.addAll(List.of("-processorpath", quoteArgument(lombokJar.toString()),
                     "-processor", LOMBOK_PROCESSOR));
             classpath = lombokJar + File.pathSeparator + classpath;
+        }
+        if (keepPackageInfo) {
+            arguments.add("-Xpkginfo:always");
         }
         arguments.addAll(List.of("--release", String.valueOf(release),
                 "-encoding", JarPatchConstants.UTF_8, "-classpath", quoteArgument(classpath),

@@ -46,6 +46,9 @@ const UNICODE_PREVIEW_RULER_COLOR_DARK = '#4ade80';
 const UNICODE_PREVIEW_HOVER_LABEL = '已从 Unicode 转义解码为中文（只读预览，未修改原文件）';
 const UNICODE_PREVIEW_NO_ACTIVE_INDEX = -1;
 const UNICODE_PREVIEW_FIRST_INDEX = 0;
+const UNICODE_DECODE_EDIT_SOURCE = 'jarpatch-unicode-decode';
+const EDITOR_FIRST_LINE_NUMBER = 1;
+const EDITOR_FIRST_COLUMN_NUMBER = 1;
 
 let currentMonacoTheme = MONACO_THEME_DARK;
 
@@ -1034,6 +1037,44 @@ class MonacoEditorFacade {
   }
 
   /**
+   * 以可单步撤销（Ctrl+Z）的方式替换整个文档内容，并同步恢复阅读光标与纵向滚动位置。
+   * 入口由 renderer.js 的“转为中文并编辑”按钮触发；实际编辑落在主 Monaco 模型并触发
+   * 脏状态与 JDT LS 同步，不直接写盘，仍由用户主动保存落库。
+   *
+   * @param {string} content 替换后的完整文本
+   * @param {{cursorPosition?: {lineNumber: number, column: number}|null, scrollTop?: number|null}} [options] 位置恢复选项
+   * @returns {boolean} 成功应用编辑时返回 true
+   */
+  replaceContentUndoable(content, options = {}) {
+    if (!this.model || this.readOnly) {
+      return false;
+    }
+    const { cursorPosition = null, scrollTop = null } = options;
+    // 前后显式插入撤销边界，确保用户按一次 Ctrl+Z 即可完整撤回整次中文转换。
+    this.editor.pushUndoStop();
+    const applied = this.editor.executeEdits(
+      UNICODE_DECODE_EDIT_SOURCE,
+      [{ range: this.model.getFullModelRange(), text: content, forceMoveMarkers: true }]
+    );
+    this.editor.pushUndoStop();
+    if (!applied) {
+      return false;
+    }
+    if (cursorPosition) {
+      const maxLine = this.model.getLineCount();
+      const lineNumber = Math.min(Math.max(cursorPosition.lineNumber, EDITOR_FIRST_LINE_NUMBER), maxLine);
+      const maxColumn = this.model.getLineMaxColumn(lineNumber);
+      const column = Math.min(Math.max(cursorPosition.column, EDITOR_FIRST_COLUMN_NUMBER), maxColumn);
+      this.editor.setPosition({ lineNumber, column });
+    }
+    if (typeof scrollTop === 'number' && !Number.isNaN(scrollTop)) {
+      this.editor.setScrollTop(scrollTop);
+    }
+    this.editor.focus();
+    return true;
+  }
+
+  /**
    * 获取当前 JDT LS marker，作为 AI 修复的结构化上下文。
    *
    * @returns {Array<object>} 诊断列表
@@ -1639,12 +1680,22 @@ function createUnicodePreviewView(container) {
     revealRange,
 
     /**
-     * 读取预览视图当前纵向滚动像素位置，供“返回原文”同步回主编辑器。
+     * 读取预览视图当前纵向滚动像素位置，供“返回原文”与“转为中文并编辑”同步回主编辑器。
      *
      * @returns {number} 纵向滚动像素
      */
     getScrollTop() {
       return editor.getScrollTop();
+    },
+
+    /**
+     * 读取预览视图当前光标行列位置，供“转为中文并编辑”无跳动落位到主编辑器。
+     *
+     * @returns {{lineNumber: number, column: number}|null} 当前光标位置
+     */
+    getCursorPosition() {
+      const position = editor.getPosition();
+      return position ? { lineNumber: position.lineNumber, column: position.column } : null;
     },
 
     /**

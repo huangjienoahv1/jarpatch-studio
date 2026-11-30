@@ -21,9 +21,11 @@ import java.util.function.BooleanSupplier;
 /**
  * CFR 批量反编译执行器。
  * <p>
- * {@link DecompilerService} 按稳定顺序收集 class 后调用本组件；本组件以固定批次调用
- * CFR {@link CfrDriver#analyse(List)}，在批次之间检查取消状态，并通过输出接收器把源码
- * 写入目标目录、把单文件异常记录到后端滚动日志。
+ * 入口来自 {@link DecompilerService}（项目导入反编译）、{@link RuntimeClassComparisonService}（运行时在线反编译）
+ * 与 {@link DecompiledSourceRecovery}（编译失败校验复编）。本组件以固定批次调用
+ * CFR {@link CfrDriver#analyse(List)}，在批次之间检查取消状态；实际输出点在内部接收器 {@link CfrOutputSink}，
+ * 落盘前通过 {@link JavaUnicodeEscapeService} 严格还原安全中文 Unicode 转义，并以 UTF-8 写入目标源码目录，
+ * 单文件异常记录到后端滚动日志。
  * </p>
  *
  * @author 黄杰
@@ -39,6 +41,17 @@ public class CfrBatchDecompiler {
     private static final String JAVA_FILE_SUFFIX = ".java";
     private static final String MESSAGE_OUTPUT_OUT_OF_RANGE = "CFR 输出路径超出源码目录";
     private static final String LOG_DECOMPILE_FILE_FAILED = "CFR 反编译单文件失败，path={}, message={}";
+
+    private final JavaUnicodeEscapeService javaUnicodeEscapeService;
+
+    /**
+     * 创建 CFR 批量反编译执行器。
+     *
+     * @param javaUnicodeEscapeService Java 中文 Unicode 转义还原服务
+     */
+    public CfrBatchDecompiler(JavaUnicodeEscapeService javaUnicodeEscapeService) {
+        this.javaUnicodeEscapeService = javaUnicodeEscapeService;
+    }
 
     /**
      * 反编译仅有 class 字节的输入，例如运行时工作台从 JVM 读取的单个类。
@@ -67,7 +80,7 @@ public class CfrBatchDecompiler {
             return;
         }
         Files.createDirectories(sourceDir);
-        CfrOutputSink outputSink = new CfrOutputSink(sourceDir);
+        CfrOutputSink outputSink = new CfrOutputSink(sourceDir, javaUnicodeEscapeService);
         try {
             for (int start = 0; start < classFiles.size(); start += CFR_BATCH_SIZE) {
                 ensureNotCancelled(cancelRequested);
@@ -107,14 +120,17 @@ public class CfrBatchDecompiler {
     private static final class CfrOutputSink implements OutputSinkFactory {
 
         private final Path sourceDir;
+        private final JavaUnicodeEscapeService javaUnicodeEscapeService;
 
         /**
          * 创建限定输出目录的 CFR 接收器。
          *
-         * @param sourceDir 源码输出目录
+         * @param sourceDir                源码输出目录
+         * @param javaUnicodeEscapeService Java 中文 Unicode 转义还原服务
          */
-        private CfrOutputSink(Path sourceDir) {
+        private CfrOutputSink(Path sourceDir, JavaUnicodeEscapeService javaUnicodeEscapeService) {
             this.sourceDir = sourceDir.toAbsolutePath().normalize();
+            this.javaUnicodeEscapeService = javaUnicodeEscapeService;
         }
 
         /**
@@ -155,7 +171,7 @@ public class CfrBatchDecompiler {
         }
 
         /**
-         * 按包名和类名把 CFR 源码写入安全目标路径。
+         * 按包名和类名把 CFR 源码还原安全中文后以 UTF-8 写入安全目标路径。
          *
          * @param decompiled CFR 反编译源码
          */
@@ -173,7 +189,10 @@ public class CfrBatchDecompiler {
             }
             try {
                 Files.createDirectories(outputPath.getParent());
-                Files.writeString(outputPath, decompiled.getJava(), StandardCharsets.UTF_8);
+                // CFR 默认开启 hideutf 保护控制字符；此处仅还原安全可读的中文转义，保持控制字符与代理项原样转义，
+                // 再统一以 UTF-8 写入 sources，使新导入项目的源码与基线天然可直接按中文编辑且差异干净。
+                String readableJava = javaUnicodeEscapeService.decodeChineseEscapes(decompiled.getJava());
+                Files.writeString(outputPath, readableJava, StandardCharsets.UTF_8);
             }
             catch (IOException exception) {
                 throw new UncheckedIOException(exception);

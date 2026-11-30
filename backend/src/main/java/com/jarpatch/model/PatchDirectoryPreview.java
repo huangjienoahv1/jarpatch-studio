@@ -9,7 +9,7 @@ import java.util.List;
  */
 public record PatchDirectoryPreview(String directory, String confirmation, boolean applicable, List<Entry> entries) {
 
-    /** 输入文件、全限定类名、候选包内位置和阻塞原因。 */
-    public record Entry(String input, String className, List<String> targets, String problem) {
+    /** 输入文件、全限定类名、候选包内位置、阻塞原因及是否新增 class。 */
+    public record Entry(String input, String className, List<String> targets, String problem, boolean addition) {
     }
 }

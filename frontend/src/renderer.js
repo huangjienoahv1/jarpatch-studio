@@ -264,10 +264,16 @@ const UNICODE_PREVIEW_STEP_PREV = -1;
 const UNICODE_PREVIEW_STEP_NEXT = 1;
 const UNICODE_PREVIEW_MIN_NAVIGABLE_COUNT = 2;
 const CRLF_SEQUENCE_LENGTH = 2;
+const JAVA_FILE_EXTENSION = '.java';
 const MESSAGE_UNICODE_PREVIEW_SUMMARY_PREFIX = '已解码 ';
 const MESSAGE_UNICODE_PREVIEW_SUMMARY_SPAN_UNIT = ' 处（';
 const MESSAGE_UNICODE_PREVIEW_SUMMARY_CHAR_UNIT = ' 字，分布 ';
 const MESSAGE_UNICODE_PREVIEW_SUMMARY_LINE_UNIT = ' 行）· 原文件未修改';
+const MESSAGE_UNICODE_PREVIEW_SUMMARY_RESOURCE_UNIT = ' 行）· 资源文件仅支持只读预览';
+const MESSAGE_UNICODE_APPLY_JAVA_ONLY = '仅 Java 源码支持转为中文并编辑，资源文件请保持原转义格式以免乱码';
+const MESSAGE_UNICODE_APPLY_SUCCESS_PREFIX = '已将当前 Java 文件中的 ';
+const MESSAGE_UNICODE_APPLY_SUCCESS_MIDDLE = ' 处（';
+const MESSAGE_UNICODE_APPLY_SUCCESS_SUFFIX = ' 字）中文转义还原并进入编辑（可 Ctrl+Z 撤销，保存后生效；历史项目差异对比将包含转码行）';
 const MESSAGE_UNICODE_PREVIEW_MATCH_SEPARATOR = ' / ';
 const MESSAGE_UNICODE_PREVIEW_LINE_PREFIX = ' · 第 ';
 const MESSAGE_UNICODE_PREVIEW_LINE_SUFFIX = ' 行';
@@ -284,6 +290,15 @@ const CHINESE_READABLE_RANGES = [
   [0x3000, 0x303F],
   [0xFF00, 0xFFEF]
 ];
+const CHINESE_READABLE_PUNCTUATION_CODES = new Set([
+  0x00B7,
+  0x2014,
+  0x2018,
+  0x2019,
+  0x201C,
+  0x201D,
+  0x2026
+]);
 const BYTES_PER_MEGABYTE = 1024 * 1024;
 const CHINA_TIME_ZONE = 'Asia/Shanghai';
 const CHINA_LOCALE = 'zh-CN';
@@ -507,6 +522,7 @@ const elements = {
   unicodePreviewMatchStatus: document.getElementById('unicodePreviewMatchStatus'),
   unicodePreviewPrevBtn: document.getElementById('unicodePreviewPrevBtn'),
   unicodePreviewNextBtn: document.getElementById('unicodePreviewNextBtn'),
+  unicodePreviewApplyBtn: document.getElementById('unicodePreviewApplyBtn'),
   unicodePreview: document.getElementById('unicodePreview'),
   aiAssistantDialog: document.getElementById('aiAssistantDialog'),
   aiContextSummary: document.getElementById('aiContextSummary'),
@@ -924,13 +940,23 @@ function updateDirtyIndicator() {
 }
 
 /**
+ * 判断相对路径是否对应 Java 源码文件。
+ *
+ * @param {string|null|undefined} filePath 文件树相对路径
+ * @returns {boolean} 以 .java 结尾时返回 true
+ */
+function isJavaSourceFile(filePath) {
+  return Boolean(filePath && filePath.toLowerCase().endsWith(JAVA_FILE_EXTENSION));
+}
+
+/**
  * 根据文件类型、当前预览状态和已启用能力更新编辑器工具栏按钮。
  */
 function updateEditorActionButtons() {
   const hasFile = Boolean(state.currentProject && state.currentFilePath);
   // 只读中文预览态禁用源码级修复与 AI 改写入口，避免操作隐藏中的源编辑器。
   const editableView = hasFile && !state.unicodePreviewOpen;
-  const javaFile = editableView && state.currentFilePath.toLowerCase().endsWith('.java');
+  const javaFile = editableView && isJavaSourceFile(state.currentFilePath);
   const aiEnabled = Boolean(state.developmentSettings && state.developmentSettings.aiEnabled);
   elements.findInEditorBtn.disabled = !hasFile;
   elements.quickFixBtn.disabled = !javaFile || !state.languageServerReady;
@@ -972,14 +998,15 @@ async function startLanguageIntelligence(project) {
 }
 
 /**
- * 判断字符是否属于常用中文、中文标点或全角字符范围。
+ * 判断字符是否属于常用中文、常用中文标点或全角字符范围（与后端 JavaUnicodeEscapeService 保持一致）。
  *
- * @param value 待判断字符
- * @return 可以转换为中文可读内容时返回 true
+ * @param {string} value 待判断字符
+ * @returns {boolean} 可以转换为中文可读内容时返回 true
  */
 function isChineseReadableCharacter(value) {
   const codePoint = value.codePointAt(0);
-  return CHINESE_READABLE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end);
+  return CHINESE_READABLE_PUNCTUATION_CODES.has(codePoint)
+    || CHINESE_READABLE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end);
 }
 
 /**
@@ -1138,13 +1165,36 @@ function updateUnicodePreviewMatchStatus() {
 }
 
 /**
+ * 根据当前文件类型与可编辑状态更新预览栏中的“转为中文并编辑”按钮。
+ * 仅对可编辑的 .java 文件开放，避免把 .properties 等按 ISO-8859-1 读取的资源文件改写导致乱码。
+ *
+ * @param {{convertedCount: number}|null} decoded 当前解码统计
+ */
+function updateUnicodePreviewApplyButton(decoded) {
+  const canApply = Boolean(
+    state.currentProject
+    && state.currentFilePath
+    && isJavaSourceFile(state.currentFilePath)
+    && !elements.editor.disabled
+    && decoded
+    && decoded.convertedCount > 0
+  );
+  elements.unicodePreviewApplyBtn.hidden = !canApply;
+  elements.unicodePreviewApplyBtn.disabled = !canApply;
+}
+
+/**
  * 刷新只读中文预览顶部提示条摘要信息。
  *
  * @param {{convertedCount: number, ranges: Array<object>, lineCount: number}} decoded 解码统计结果
  */
 function renderUnicodePreviewSummary(decoded) {
-  elements.unicodePreviewSummary.textContent = `${MESSAGE_UNICODE_PREVIEW_SUMMARY_PREFIX}${decoded.ranges.length}${MESSAGE_UNICODE_PREVIEW_SUMMARY_SPAN_UNIT}${decoded.convertedCount}${MESSAGE_UNICODE_PREVIEW_SUMMARY_CHAR_UNIT}${decoded.lineCount}${MESSAGE_UNICODE_PREVIEW_SUMMARY_LINE_UNIT}`;
+  const tailUnit = isJavaSourceFile(state.currentFilePath)
+    ? MESSAGE_UNICODE_PREVIEW_SUMMARY_LINE_UNIT
+    : MESSAGE_UNICODE_PREVIEW_SUMMARY_RESOURCE_UNIT;
+  elements.unicodePreviewSummary.textContent = `${MESSAGE_UNICODE_PREVIEW_SUMMARY_PREFIX}${decoded.ranges.length}${MESSAGE_UNICODE_PREVIEW_SUMMARY_SPAN_UNIT}${decoded.convertedCount}${MESSAGE_UNICODE_PREVIEW_SUMMARY_CHAR_UNIT}${decoded.lineCount}${tailUnit}`;
   updateUnicodePreviewMatchStatus();
+  updateUnicodePreviewApplyButton(decoded);
 }
 
 /**
@@ -1227,6 +1277,8 @@ function closeUnicodePreview(options = {}) {
   elements.unicodePreviewMatchStatus.textContent = '';
   elements.unicodePreviewPrevBtn.disabled = true;
   elements.unicodePreviewNextBtn.disabled = true;
+  elements.unicodePreviewApplyBtn.hidden = true;
+  elements.unicodePreviewApplyBtn.disabled = true;
   elements.editor.hidden = false;
   if (previewScrollTop !== null) {
     // 预览与原文行号严格 1:1 对齐，返回原文时同步纵向位置便于直接定位修改。
@@ -1276,6 +1328,45 @@ function toggleUnicodePreview() {
   updateEditorActionButtons();
   updateUnicodePreviewButton();
   previewView.focus();
+}
+
+/**
+ * 将当前 Java 文件中的中文 Unicode 转义一键还原到主编辑器并切回可编辑状态。
+ * 入口为预览栏“转为中文并编辑”按钮；实际执行点在主编辑器 Monaco 的可撤销编辑接口，
+ * 结果先落在内存文档（支持 Ctrl+Z 一步撤回并自动触发 JDT LS 同步），由用户保存后再原子落盘。
+ */
+function applyUnicodeDecodeToEditor() {
+  if (!state.unicodePreviewOpen || !state.currentProject || !state.currentFilePath || elements.editor.disabled) {
+    return;
+  }
+  if (!isJavaSourceFile(state.currentFilePath)) {
+    notify(MESSAGE_UNICODE_APPLY_JAVA_ONLY, NOTICE_TYPE_INFO);
+    return;
+  }
+  const decoded = decodeChineseUnicodeEscapes(elements.editor.value);
+  if (!decoded.convertedCount) {
+    closeUnicodePreview({ syncScrollToEditor: true });
+    elements.editor.focus();
+    return;
+  }
+  // 先记录预览中的滚动位置与光标坐标，切回主编辑器完成替换后再原位落焦，避免视线跳动。
+  const previewScrollTop = state.unicodePreviewView ? state.unicodePreviewView.getScrollTop() : null;
+  const previewCursor = state.unicodePreviewView ? state.unicodePreviewView.getCursorPosition() : null;
+  closeUnicodePreview({ syncScrollToEditor: false });
+  const applied = elements.editor.replaceContentUndoable(decoded.content, {
+    cursorPosition: previewCursor,
+    scrollTop: previewScrollTop
+  });
+  if (!applied) {
+    return;
+  }
+  // 立即刷新按钮可用态，避免等待输入防抖定时器才更新“中文预览”按钮状态。
+  updateEditorActionButtons();
+  updateUnicodePreviewButton();
+  notify(
+    `${MESSAGE_UNICODE_APPLY_SUCCESS_PREFIX}${decoded.ranges.length}${MESSAGE_UNICODE_APPLY_SUCCESS_MIDDLE}${decoded.convertedCount}${MESSAGE_UNICODE_APPLY_SUCCESS_SUFFIX}`,
+    NOTICE_TYPE_SUCCESS
+  );
 }
 
 /**
@@ -3528,7 +3619,7 @@ async function importPatchDirectory() {
   state.patchDirectoryOpening = true;
   restoreWorkspaceControls();
   try {
-    const directory = await window.jarPatch.pickDirectory(null, '选择改动类文件夹');
+    const directory = await window.jarPatch.pickDirectory(null, '选择包含 Java 或 class 文件的补丁目录');
     if (!directory || state.projectSessionId !== projectSessionId || isEditorDirty()) {
       return;
     }
@@ -3588,14 +3679,15 @@ async function importPatchDirectory() {
 /** 使用文本节点展示外部文件名、目标和阻塞原因。 */
 function renderPatchDirectoryPreview(preview) {
   const blocked = preview.entries.filter((entry) => entry.problem).length;
+  const additions = preview.entries.filter((entry) => entry.addition && !entry.problem).length;
   elements.patchDirectoryPath.textContent = preview.directory;
   elements.patchDirectoryStatus.textContent = blocked
     ? `${blocked} 项需要处理，修正后请重新选择目录。`
-    : `已匹配 ${preview.entries.length} 个文件。应用后可导出新包，Java 源码可能同时生成内部类。`;
+    : `替换 ${preview.entries.length - additions} 项，新增 ${additions} 项。应用后可导出新包，Java 源码可能同时生成内部类。`;
   const rows = preview.entries.map((entry) => {
     const item = document.createElement('li');
     const title = document.createElement('strong');
-    title.textContent = entry.input;
+    title.textContent = entry.addition && !entry.problem ? `新增 · ${entry.input}` : entry.input;
     item.append(title);
     if (entry.className) {
       const name = document.createElement('span');
@@ -4236,6 +4328,7 @@ elements.findInEditorBtn.addEventListener('click', () => {
 elements.unicodePreviewBtn.addEventListener('click', toggleUnicodePreview);
 elements.unicodePreviewPrevBtn.addEventListener('click', () => navigateUnicodePreviewMatch(UNICODE_PREVIEW_STEP_PREV));
 elements.unicodePreviewNextBtn.addEventListener('click', () => navigateUnicodePreviewMatch(UNICODE_PREVIEW_STEP_NEXT));
+elements.unicodePreviewApplyBtn.addEventListener('click', applyUnicodeDecodeToEditor);
 elements.saveBtn.addEventListener('click', saveCurrentFile);
 elements.quickFixBtn.addEventListener('click', showQuickFix);
 elements.organizeImportsBtn.addEventListener('click', organizeImports);

@@ -11,23 +11,28 @@ import com.jarpatch.repository.FileChangeRepository;
 import com.jarpatch.repository.CompiledArtifactRepository;
 import com.jarpatch.service.CompileProcessRunner.CompilationFailedException;
 import com.jarpatch.service.DecompiledSourceRecovery.RecoveredSource;
+import org.springframework.asm.ClassReader;
+import org.springframework.asm.ClassVisitor;
+import org.springframework.asm.Opcodes;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
 /**
  * Java 修改文件严格编译与提交服务。
  * <p>
- * 编译入口来自 /api/projects/{id}/compile。服务先按主 classes 或嵌套 Jar 分组，从每个
- * 修改源码对应的原始 class 读取目标 Java 版本，再使用已验证 javac 和 --release 把所有
+ * 编译入口来自 /api/projects/{id}/compile。服务从原始 class 读取目标 Java 版本，同版本且类名唯一的
+ * 跨包修改可以一起编译。随后使用已验证 javac 和 --release 把所有
  * 产物写入本次 staging 目录；对可确认的反编译强转问题，仅使用修复副本复编。全部目标编译
  * 成功后才备份并统一写回 extracted，任一失败或
  * 取消都会恢复本次提交前文件。
@@ -47,13 +52,17 @@ public class CompileService {
     private static final String OUTPUT_DIR = "outputs";
     private static final String BACKUP_DIR = "backup";
     private static final String RECOVERY_DIR = "recovery";
-    private static final String MESSAGE_RECOVER_CAST = "编译副本移除反编译产生的 Object 强转，重新编译";
+    private static final String JOINT_DIR = "joint";
+    private static final String TARGET_OUTPUT_PREFIX = "target-";
+    private static final String CLASS_SUFFIX = "." + JarPatchConstants.CLASS_EXTENSION;
+    private static final String MESSAGE_RECOVER_TYPES = "编译副本修复已确认的反编译类型失真，重新编译";
     private static final String MESSAGE_RECOVERY_FAILED = "编译副本重试失败";
     private static final int MINIMUM_RELEASE_COMPILER_VERSION = 9;
     private static final String MESSAGE_COMPILE_START = "开始编译修改过的 Java 文件";
     private static final String MESSAGE_COMPILE_LOCATE_JAVAC = "定位并执行 javac -version";
     private static final String MESSAGE_JAVAC_RELEASE_REQUIRED = "当前 javac 不支持 --release，请配置 Java 9 或更高版本的完整 JDK";
     private static final String MESSAGE_COMPILE_ALL_TARGETS = "按原始 class 版本编译全部目标";
+    private static final String MESSAGE_COMPILE_JOINT = "联合编译主包和嵌套 JAR 中同版本的修改源码";
     private static final String MESSAGE_COMPILE_PREPARE_COMMIT = "全部目标编译成功，准备统一提交";
     private static final String MESSAGE_COMPILE_COMPLETE = "编译完成";
     private static final String MESSAGE_COMPILE_SUCCESS = "编译完成，全部 class 已统一写入 extracted";
@@ -190,15 +199,34 @@ public class CompileService {
                     compileArtifactCommitter.classRoot(project));
 
             taskService.running(task, PROGRESS_COMPILE_TARGETS, MESSAGE_COMPILE_ALL_TARGETS);
+            Map<String, Integer> targetReleases = new LinkedHashMap<>();
             for (Map.Entry<String, List<String>> entry : pathsByTarget.entrySet()) {
                 taskService.ensureNotCancelled(task.getId());
                 JavaVersionInfo targetVersion = javaVersionService.detectCompileTargetVersion(
                         project, entry.getKey(), entry.getValue());
                 validateCompilerVersion(compilerInfo, targetVersion);
-                CompiledTarget compiled = compileTarget(project, task, entry.getKey(), entry.getValue(),
-                        compilerInfo.getJavacPath(), targetVersion.getFeatureVersion(), classpath, compileRunDir);
+                targetReleases.put(entry.getKey(), targetVersion.getFeatureVersion());
+            }
+            if (canCompileTogether(pathsByTarget, targetReleases)) {
+                taskService.running(task, PROGRESS_COMPILE_TARGETS, MESSAGE_COMPILE_JOINT);
+                Path joint = compileRunDir.resolve(JOINT_DIR);
+                CompiledTarget compiled = compileSources(project, task, pathsByTarget, compilerInfo.getJavacPath(),
+                        targetReleases.values().iterator().next(), classpath, joint.resolve(OUTPUT_DIR),
+                        joint.resolve(RECOVERY_DIR));
                 processOutput.append(compiled.message());
-                compiledOutputs.put(entry.getKey(), compiled.output());
+                compiledOutputs.putAll(splitJointOutputs(pathsByTarget, compiled.output(), compileRunDir.resolve(OUTPUT_DIR)));
+            } else {
+                for (var entry : pathsByTarget.entrySet()) {
+                    taskService.ensureNotCancelled(task.getId());
+                    String target = entry.getKey();
+                    String directoryName = compileArtifactCommitter.safeTargetName(target);
+                    CompiledTarget compiled = compileSources(project, task, Map.of(target, entry.getValue()),
+                            compilerInfo.getJavacPath(), targetReleases.get(target), classpath,
+                            compileRunDir.resolve(OUTPUT_DIR).resolve(directoryName),
+                            compileRunDir.resolve(RECOVERY_DIR).resolve(directoryName));
+                    processOutput.append(compiled.message());
+                    compiledOutputs.put(target, compiled.output());
+                }
             }
 
             taskService.running(task, PROGRESS_PREPARE_COMMIT, MESSAGE_COMPILE_PREPARE_COMMIT);
@@ -272,46 +300,56 @@ public class CompileService {
     }
 
     /**
-     * 编译单组 Java 文件。只有 javac 诊断能定位到可确认的反编译问题时，才在独立目录复编一次。
+     * 编译同一 Java 版本的源码。反编译修复仍按原归属验证，合并修复副本后复编一次。
      *
      * @param project 当前项目
      * @param task 编译任务，接收修复行号并提供取消检查
-     * @param target 主包或嵌套 Jar
-     * @param javaPaths 本组源码在文件树中的路径
+     * @param pathsByTarget 原归档目标和源码路径
      * @param javac 已选定的编译器
      * @param release 原 class 的 Java 版本
      * @param classpath 原包类目录和依赖
-     * @param runDir 本次编译 staging
+     * @param output 本组编译输出目录
+     * @param recoveryDir 反编译修复暂存目录
      * @return 成功的产物目录和编译输出
      * @throws IOException 源码、编译进程或 staging 无法访问
      * @throws InterruptedException 等待 javac 时被中断
      */
-    private CompiledTarget compileTarget(ProjectRecord project, TaskRecord task, String target, List<String> javaPaths,
-                                         Path javac, int release, String classpath, Path runDir)
+    private CompiledTarget compileSources(ProjectRecord project, TaskRecord task, Map<String, List<String>> pathsByTarget,
+                                          Path javac, int release, String classpath, Path output, Path recoveryDir)
             throws IOException, InterruptedException {
+        Map<String, Map<String, Path>> targetSources = new LinkedHashMap<>();
         Map<String, Path> sources = new LinkedHashMap<>();
-        for (String javaPath : javaPaths) {
-            if (!javaPath.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX)) {
-                throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
+        for (var target : pathsByTarget.entrySet()) {
+            Map<String, Path> group = new LinkedHashMap<>();
+            for (String javaPath : target.getValue()) {
+                if (!javaPath.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX)) {
+                    throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
+                }
+                String relativePath = javaPath.substring(JarPatchConstants.TREE_SOURCE_PREFIX.length());
+                group.put(javaPath, workspaceService.resolveSource(project, relativePath));
             }
-            String relativePath = javaPath.substring(JarPatchConstants.TREE_SOURCE_PREFIX.length());
-            sources.put(javaPath, workspaceService.resolveSource(project, relativePath));
+            targetSources.put(target.getKey(), group);
+            sources.putAll(group);
         }
 
-        String directoryName = compileArtifactCommitter.safeTargetName(target);
-        Path output = Files.createDirectories(runDir.resolve(OUTPUT_DIR).resolve(directoryName));
+        Files.createDirectories(output);
         Path workDir = workspaceService.sourceDir(project);
         BooleanSupplier cancelled = () -> taskService.isCancelled(task.getId());
+        boolean packageInfo = sources.values().stream().anyMatch(
+                path -> PatchDirectoryPlanner.PACKAGE_INFO_SOURCE.equals(path.getFileName().toString()));
         List<String> command = compileProcessRunner.prepareCommand(javac, output, release, classpath,
-                List.copyOf(sources.values()));
+                List.copyOf(sources.values()), null, packageInfo);
         try {
             return new CompiledTarget(output, compileProcessRunner.run(command, workDir, cancelled));
         } catch (CompilationFailedException original) {
-            Path recoveryDir = runDir.resolve(RECOVERY_DIR).resolve(directoryName);
-            Map<Path, RecoveredSource> recovered;
+            Map<Path, RecoveredSource> recovered = new LinkedHashMap<>();
             try {
-                recovered = decompiledSourceRecovery.prepare(project, target, mainArchivePrefix(project), sources,
-                        original.getMessage(), classpath, recoveryDir, () -> taskService.ensureNotCancelled(task.getId()));
+                for (var target : targetSources.entrySet()) {
+                    Path targetRecovery = recoveryDir.resolve(compileArtifactCommitter.safeTargetName(target.getKey()));
+                    recovered.putAll(decompiledSourceRecovery.prepare(project, target.getKey(), mainArchivePrefix(project),
+                            target.getValue(), original.getMessage(), classpath, targetRecovery,
+                            () -> taskService.ensureNotCancelled(task.getId())));
+                }
             } catch (IOException exception) {
                 throw new IllegalStateException(original.getMessage() + MESSAGE_RECOVERY_FAILED
                         + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + exception.getMessage(), exception);
@@ -331,13 +369,13 @@ public class CompileService {
                     locations.add(name + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + replacement.lines());
                 }
             });
-            String recoveryMessage = MESSAGE_RECOVER_CAST + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR
+            String recoveryMessage = MESSAGE_RECOVER_TYPES + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR
                     + String.join(System.lineSeparator(), locations) + System.lineSeparator();
             taskService.running(task, PROGRESS_COMPILE_TARGETS, recoveryMessage);
             taskService.ensureNotCancelled(task.getId());
-            Path retryOutput = Files.createDirectory(recoveryDir.resolve(OUTPUT_DIR));
+            Path retryOutput = Files.createDirectories(recoveryDir.resolve(OUTPUT_DIR));
             List<String> retryCommand = compileProcessRunner.prepareCommand(javac, retryOutput, release, classpath,
-                    retrySources);
+                    retrySources, null, packageInfo);
             try {
                 return new CompiledTarget(retryOutput,
                         recoveryMessage + compileProcessRunner.run(retryCommand, workDir, cancelled));
@@ -345,6 +383,90 @@ public class CompileService {
                 throw new IllegalStateException(original.getMessage() + MESSAGE_RECOVERY_FAILED
                         + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + retry.getMessage(), retry);
             }
+        }
+    }
+
+    /** 同版本且输入类名称唯一时联合编译。重名或混合版本继续使用各归档独立编译。 */
+    private boolean canCompileTogether(Map<String, List<String>> pathsByTarget, Map<String, Integer> targetReleases) {
+        if (pathsByTarget.size() < 2 || targetReleases.values().stream().distinct().count() != 1) {
+            return false;
+        }
+        Set<String> entries = new HashSet<>();
+        for (var target : pathsByTarget.entrySet()) {
+            for (String path : target.getValue()) {
+                if (!entries.add(JavaVersionService.resolveClassEntry(target.getKey(), path))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** 按原源码归属拆分联合输出。在同一事务准备写回之前拒绝无法定位的产物。 */
+    private Map<String, Path> splitJointOutputs(Map<String, List<String>> pathsByTarget, Path output, Path destination)
+            throws IOException {
+        Map<String, Path> outputByTarget = new LinkedHashMap<>();
+        Map<String, Path> outputByClass = new LinkedHashMap<>();
+        for (var target : pathsByTarget.entrySet()) {
+            Path targetOutput = Files.createTempDirectory(destination, TARGET_OUTPUT_PREFIX);
+            outputByTarget.put(target.getKey(), targetOutput);
+            for (String path : target.getValue()) {
+                outputByClass.put(JavaVersionService.resolveClassEntry(target.getKey(), path), targetOutput);
+            }
+        }
+        Set<String> emitted = new HashSet<>();
+        for (Path file : compileArtifactCommitter.collectClassFiles(output)) {
+            String name = PatchDirectoryPlanner.entryPath(output, file);
+            Path target = outputByClass.get(name);
+            if (target == null) {
+                target = findJointOutputOwner(file, name, outputByClass);
+            }
+            if (target == null) {
+                throw new IllegalArgumentException("无法确定联合编译产物的原归档：" + name);
+            }
+            Path targetFile = target.resolve(name);
+            Files.createDirectories(targetFile.getParent());
+            Files.move(file, targetFile);
+            emitted.add(name);
+        }
+        for (String expected : outputByClass.keySet()) {
+            if (!emitted.contains(expected)) {
+                throw new IllegalArgumentException("源码没有生成对应的 class：" + expected);
+            }
+        }
+        return outputByTarget;
+    }
+
+    /** 查阅 javac 写入的 SourceFile，定位内部类和同文件声明的其他类。 */
+    private Path findJointOutputOwner(Path file, String name, Map<String, Path> outputByClass) throws IOException {
+        ClassReader reader = new ClassReader(Files.readAllBytes(file));
+        if (!name.equals(reader.getClassName() + CLASS_SUFFIX)) {
+            return null;
+        }
+        SourceNameVisitor source = new SourceNameVisitor();
+        reader.accept(source, ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES);
+        if (source.fileName == null || !source.fileName.endsWith("." + JarPatchConstants.JAVA_EXTENSION)) {
+            return null;
+        }
+        int sourceSuffix = source.fileName.lastIndexOf('.');
+        String location = name.substring(0, name.lastIndexOf('/') + 1)
+                + source.fileName.substring(0, sourceSuffix) + CLASS_SUFFIX;
+        return outputByClass.get(location);
+    }
+
+    /** 记录字节码标准属性中的源文件名。 */
+    private static final class SourceNameVisitor extends ClassVisitor {
+        private String fileName;
+
+        /** 只访问 class 的基本元数据。 */
+        private SourceNameVisitor() {
+            super(Opcodes.ASM9);
+        }
+
+        /** 读取 javac 记录的原源码基本文件名。 */
+        @Override
+        public void visitSource(String source, String debug) {
+            fileName = source;
         }
     }
 

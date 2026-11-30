@@ -652,8 +652,8 @@
             <dd>打开多个文件时会在编辑器顶部形成标签栏，方便快速切换；存在未保存修改的文件会显示橙色圆点。路径面包屑旁提供「复制当前文件相对路径」按钮。</dd>
             <dt>编码切换与保存</dt>
             <dd>文件编码选择器位于<strong>窗口右下角 IDE 状态栏</strong>。Java 源码固定按 <code>UTF-8</code> 保存与编译；无 BOM 的资源文件出现乱码时，可显式切换为 <code>GBK</code>、<code>GB18030</code>、<code>UTF-16LE/BE</code> 重新打开。按 <kbd>Ctrl+S</kbd>（macOS 为 <kbd>⌘S</kbd>）或点「保存」写入工作区，保留原有 BOM 与换行符，且外部内容变更时会阻止误覆盖。</dd>
-            <dt>中文预览（Unicode 转义解码）</dt>
-            <dd>遇到 <code>\u7535\u5b50</code> 等中文 Unicode 转义时，点击编辑器工具栏「中文预览」打开独立的只读 Monaco 预览视图。预览保留语法高亮、折叠与深浅主题联动，自动高亮解码区间，支持「上一处 / 下一处」定位和滚动位置双向同步，且不修改原文件；点「返回原文」继续编辑。</dd>
+            <dt>中文显示与中文预览（Unicode 转义解码）</dt>
+            <dd>新导入项目及运行时在线反编译得到的 Java 源码会自动按 Java 词法规则还原安全可读的中文，打开即可直接编辑且差异对比保持干净。查看历史已导入项目或资源文件中残留的 <code>\u7535\u5b50</code> 转义时，可点击工具栏「中文预览」打开只读 Monaco 预览视图（保留语法高亮、折叠、主题联动与「上一处 / 下一处」定位）；针对历史项目的 <code>.java</code> 文件，可在预览栏点击「转为中文并编辑」一键还原到主编辑器并支持 <kbd>Ctrl+Z</kbd> 撤回（<code>.properties</code> 等资源文件仅支持只读预览，避免改变原有编码格式）。</dd>
             <dt>Java 代码智能与 AI 辅助</dt>
             <dd>在「开发能力」启用 Eclipse JDT LS 后，支持补全、悬浮文档、跳转定义、实时诊断波浪线，以及工具栏的「快速修复」和「整理 import」。启用 AI 代码助手后，可按 <kbd>Alt+\</kbd> 或点「AI 补全」触发一次行内建议，或打开「AI 助手」执行解释、按诊断修复与按要求重构；AI 解释仅只读展示，代码改动必须先在预览区核对后手动点击「应用修改」再保存。</dd>
           </dl>
@@ -671,9 +671,9 @@
         <section data-help-section="help-compile" data-help-keywords="编译 javac release jdk 注解处理器 lombok staging 回滚 嵌套jar">
           <h3 id="help-compile" tabindex="-1">编译</h3>
           <ol>
-            <li>保存已修改的 Java 文件后点击顶部「编译」。后端会自动读取对应原始 <code>.class</code> 的版本号，严格匹配本地 JDK 并使用 <code>--release</code> 编译。</li>
+            <li>只有 JAR 或 WAR 时，打开包即可在「反编译源码」里编辑。保存后点击顶部「编译」，程序自动使用原包的类和依赖，按对应原始 <code>.class</code> 的目标版本编译。</li>
             <li>为避免 Windows 命令行超长（<code>CreateProcess error=206</code>），编译器固定采用 <code>javac @参数文件</code> 调用，并显式传入 <code>-proc:none</code>（不自动运行原包依赖中的注解处理器）。</li>
-            <li>编译产物先写入独立 staging 目录，<strong>全部目标通过后</strong>才统一写回主 classes 目录或对应嵌套 Jar；若写回阶段发生异常会自动恢复备份。</li>
+            <li>主包和嵌套 JAR 中同版本且类名唯一的修改可联合编译。<strong>全部目标通过后</strong>才按原归属写回，写回失败时恢复备份。</li>
           </ol>
           <p class="help-note">系统不会自动改写你的业务源码。若反编译代码因混淆、泛型擦除或依赖 Lombok/MapStruct 等注解生成逻辑而报错，请先看底部「执行日志」的首条编译错误，再手动修正或改用原项目源码构建。</p>
         </section>
@@ -681,11 +681,13 @@
         <section data-help-section="help-patch-directory" data-help-keywords="导入补丁目录 批量替换 java class 类 文件夹">
           <h3 id="help-patch-directory" tabindex="-1">导入补丁目录</h3>
           <ol>
-            <li>打开原始 JAR 或 WAR，点击顶部「导入补丁目录」，选择只包含本次改动类的文件夹。</li>
+            <li>手头已有外部补丁文件时，可点击「导入补丁目录」。程序按原包中的类名和已有包名自动识别归属。</li>
             <li>核对每个文件对应的包内位置。UTF-8 的 <code>.java</code> 会使用原类版本编译，<code>.class</code> 需要与原类字节码版本一致。</li>
             <li>确认「应用补丁」，再点击「导出」生成新包。要查看补丁的反编译源码，可打开已导出的新包。</li>
           </ol>
-          <p class="help-note">Lombok 源码可直接导入，程序会使用内置 Lombok 的默认配置。依赖自定义 <code>lombok.config</code> 或其他注解处理器时，可用原项目编译后导入 <code>.class</code>。</p>
+          <p class="help-note">Lombok 源码可直接导入，程序会读取源码目录及上级的 <code>lombok.config</code>。复制源码时请一并保留配置的相对位置。依赖其他注解处理器时，可用原项目编译后导入 <code>.class</code>。</p>
+          <p class="help-note">预览列出实际新增或替换的 class。补丁有额外的目标归属要求时，可通过 <code>patch-targets.properties</code> 指定。</p>
+          <p class="help-note">包说明可使用 <code>package-info.java</code> 或 <code>package-info.class</code>。缺少编译依赖时，可将独立 JAR 放入补丁目录的 <code>compile-libs/</code>，这些依赖不会写入导出包。</p>
           <p class="help-note">存在找不到目标、类名冲突、同一类已有编辑或目标是带签名的嵌套 JAR 时，先处理预览中列出的阻塞项。</p>
         </section>
         <section data-help-section="help-diff-export" data-help-keywords="差异 diff 导出 签名策略 校验 原子发布 导出路径">
@@ -1507,6 +1509,7 @@
                     <span id="unicodePreviewMatchStatus" class="unicode-preview-match-status"></span>
                     <button id="unicodePreviewPrevBtn" class="preview-nav-btn" type="button" title="跳转到上一处中文转义" aria-label="上一处中文转义">上一处</button>
                     <button id="unicodePreviewNextBtn" class="preview-nav-btn" type="button" title="跳转到下一处中文转义" aria-label="下一处中文转义">下一处</button>
+                    <button id="unicodePreviewApplyBtn" class="preview-nav-btn preview-apply-btn" type="button" hidden disabled title="将当前 Java 文件中的中文 Unicode 转义还原为正常中文并切回编辑（支持 Ctrl+Z 撤销；历史项目的差异对比将包含转码行，如需干净差异可重新导入）">转为中文并编辑</button>
                   </div>
                 </div>
                 <div id="unicodePreview" class="monaco-editor-host unicode-preview-editor"></div>

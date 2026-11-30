@@ -43,12 +43,13 @@ public class PatchDirectoryService {
     private static final String MESSAGE_STAGE = "验证并暂存补丁文件";
     private static final String MESSAGE_COMPILE = "按目标类版本编译补丁源码";
     private static final String MESSAGE_COMPILE_LOMBOK = "检测到 Lombok，使用内置注解处理器编译补丁源码";
+    private static final String MESSAGE_COMPILE_LIBRARIES = "使用本地补丁编译依赖，JAR 数量：";
+    private static final String MESSAGE_JOINT_VERSION_CONFLICT = "分模块源码须使用相同目标 Java 版本，请按版本拆分或提供已编译的 class";
     private static final String MESSAGE_COMMIT = "校验成功，准备统一写回 class";
     private static final String MESSAGE_SUCCESS = "补丁已应用，点击「导出」生成新包";
     private static final String MESSAGE_FAILED = "应用补丁失败";
     private static final String STAGING_PREFIX = ".patch-directory-";
     private static final String LOMBOK_RESOURCE = "/patch-compiler/lombok.jar";
-    private static final String LOMBOK_CONFIG_FILE = "lombok.config";
     private static final String LOMBOK_STAGING_CONFIG = "config.stopBubbling = true\n";
     private static final int PROGRESS_STAGE = 15;
     private static final int PROGRESS_COMPILE = 35;
@@ -134,7 +135,7 @@ public class PatchDirectoryService {
             }
             staging = Files.createTempDirectory(workspaceService.compiledDir(project), STAGING_PREFIX);
             Map<String, TargetFiles> targets = stageFiles(staging, plan, task);
-            compileSources(project, task, staging, targets);
+            compileSources(project, task, staging, targets, plan);
             Map<String, Path> outputs = new LinkedHashMap<>();
             targets.forEach((name, target) -> outputs.put(name, target.output()));
             List<String> paths = collectPaths(project, outputs);
@@ -180,7 +181,7 @@ public class PatchDirectoryService {
         }
     }
 
-    /** 将预览文件复制到本次独立目录，按主包或原嵌套 JAR 分组。 */
+    /** 将预览文件按写回目标分组，暂存源码时保留 Lombok 配置所依赖的目录层级。 */
     private Map<String, TargetFiles> stageFiles(Path staging, Plan plan, TaskRecord task) throws IOException {
         Map<String, TargetFiles> groups = new LinkedHashMap<>();
         for (Map.Entry<Input, Target> match : plan.matches().entrySet()) {
@@ -191,15 +192,14 @@ public class PatchDirectoryService {
             if (group == null) {
                 Path groupDir = Files.createTempDirectory(staging, "target-");
                 group = new TargetFiles(Files.createDirectory(groupDir.resolve("classes")),
-                        groupDir.resolve("sources"), groupDir.resolve("compiled"), new LinkedHashMap<>());
+                        groupDir.resolve("sources"), new LinkedHashMap<>());
+                plan.compilerInputs().stageLombokConfigs(group.sources());
                 groups.put(target.group(), group);
             }
             String entry = input.identity().entry();
             byte[] bytes = PatchDirectoryPlanner.readConfirmed(input);
             if (input.source()) {
-                String javaPath = entry.substring(0, entry.length() - PatchDirectoryPlanner.CLASS_SUFFIX.length())
-                        + PatchDirectoryPlanner.JAVA_SUFFIX;
-                Path source = group.sources().resolve(javaPath);
+                Path source = group.sources().resolve(plan.compilerInputs().sourceBase().relativize(input.path()));
                 Files.createDirectories(source.getParent());
                 Files.writeString(source, PatchDirectoryPlanner.sourceText(bytes));
                 group.sourceTargets().put(entry, target.major());
@@ -213,10 +213,13 @@ public class PatchDirectoryService {
     }
 
     /**
-     * 在独立暂存区按目标版本编译。使用 Lombok 的分组显式加载应用内置的处理器。
-     * 同批导入的 class 优先进入 classpath，编译产物通过校验后才移到待提交目录。
+     * 在独立暂存区按目标版本编译。声明目标的补丁只调用一次 javac，允许同批源码互相引用。
+     * 使用 Lombok 时显式加载应用内置的处理器。
+     * 同批导入的 class 优先进入 classpath，显式编译依赖排列在原包之后。
+     * 编译产物通过校验后才移到待提交目录。
      */
-    private void compileSources(ProjectRecord project, TaskRecord task, Path staging, Map<String, TargetFiles> groups)
+    private void compileSources(ProjectRecord project, TaskRecord task, Path staging, Map<String, TargetFiles> groups,
+                                Plan plan)
             throws IOException, InterruptedException {
         if (groups.values().stream().allMatch(group -> group.sourceTargets().isEmpty())) {
             return;
@@ -225,24 +228,37 @@ public class PatchDirectoryService {
         JdkCompilerInfo javac = jdkService.findCompiler();
         Path extracted = workspaceService.extractedDir(project);
         String originalClasspath = ArchiveService.classpath(extracted, committer.classRoot(project));
+        List<Path> dependencies = plan.compilerInputs().stageDependencies(staging,
+                () -> taskService.ensureNotCancelled(task.getId()));
+        if (!dependencies.isEmpty()) {
+            taskService.running(task, PROGRESS_COMPILE, MESSAGE_COMPILE_LIBRARIES + dependencies.size());
+        }
         Path lombokJar = null;
-        for (Map.Entry<String, TargetFiles> entry : groups.entrySet()) {
+        List<String> sourceGroups = groups.entrySet().stream().filter(entry -> !entry.getValue().sourceTargets().isEmpty())
+                .map(Map.Entry::getKey).toList();
+        List<List<String>> compileSets = plan.jointCompilation()
+                ? List.of(sourceGroups) : sourceGroups.stream().map(List::of).toList();
+        for (List<String> compileSet : compileSets) {
             taskService.ensureNotCancelled(task.getId());
-            TargetFiles group = entry.getValue();
-            if (group.sourceTargets().isEmpty()) {
-                continue;
+            Map<String, SourceProduct> expected = new LinkedHashMap<>();
+            List<Path> sources = new ArrayList<>();
+            for (String target : compileSet) {
+                TargetFiles group = groups.get(target);
+                group.sourceTargets().forEach((entry, major) -> expected.put(entry, new SourceProduct(group.output(), major)));
+                try (var stream = Files.walk(group.sources())) {
+                    stream.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().endsWith(PatchDirectoryPlanner.JAVA_SUFFIX))
+                            .sorted().forEach(sources::add);
+                }
             }
-            Set<Integer> classVersions = new LinkedHashSet<>(group.sourceTargets().values());
+            List<Integer> classVersions = expected.values().stream().map(SourceProduct::major).distinct().toList();
             if (classVersions.size() != 1) {
-                throw new IllegalArgumentException(JarPatchConstants.MESSAGE_CLASS_VERSION_CONFLICT);
+                throw new IllegalArgumentException(plan.jointCompilation()
+                        ? MESSAGE_JOINT_VERSION_CONFLICT : JarPatchConstants.MESSAGE_CLASS_VERSION_CONFLICT);
             }
-            int release = PatchDirectoryPlanner.javaRelease(classVersions.iterator().next());
+            int release = PatchDirectoryPlanner.javaRelease(classVersions.get(0));
             if (release < MINIMUM_RELEASE || javac.getFeatureVersion() < Math.max(release, MINIMUM_COMPILER_RELEASE)) {
                 throw new IllegalArgumentException("当前 JDK 无法按原包目标 Java " + release + " 编译");
-            }
-            List<Path> sources = new ArrayList<>();
-            try (var stream = Files.walk(group.sources())) {
-                stream.filter(Files::isRegularFile).sorted().forEach(sources::add);
             }
             boolean usesLombok = usesLombok(sources, task);
             if (usesLombok && lombokJar == null) {
@@ -250,21 +266,27 @@ public class PatchDirectoryService {
                 lombokJar = stageLombok(staging);
             }
             List<String> classpath = new ArrayList<>();
-            classpath.add(group.output().toString());
-            groups.values().stream().filter(other -> other != group)
-                    .map(other -> other.output().toString()).forEach(classpath::add);
-            if (!PatchDirectoryPlanner.MAIN.equals(entry.getKey())) {
-                classpath.add(workspaceService.resolveExtracted(project, entry.getKey()).toString());
+            compileSet.forEach(target -> classpath.add(groups.get(target).output().toString()));
+            groups.forEach((target, files) -> {
+                if (!compileSet.contains(target)) {
+                    classpath.add(files.output().toString());
+                }
+            });
+            if (!plan.jointCompilation() && !PatchDirectoryPlanner.MAIN.equals(compileSet.get(0))) {
+                classpath.add(workspaceService.resolveExtracted(project, compileSet.get(0)).toString());
             }
             classpath.add(originalClasspath);
-            Path output = Files.createDirectory(group.compilerOutput());
+            dependencies.stream().map(Path::toString).forEach(classpath::add);
+            Path output = Files.createTempDirectory(staging, "javac-");
+            boolean hasPackageInfo = sources.stream().anyMatch(
+                    path -> PatchDirectoryPlanner.PACKAGE_INFO_SOURCE.equals(path.getFileName().toString()));
             List<String> command = compiler.prepareCommand(javac.getJavacPath(), output, release,
-                    String.join(File.pathSeparator, classpath), sources, usesLombok ? lombokJar : null);
-            String compilerMessage = compiler.run(command, group.sources(), () -> taskService.isCancelled(task.getId()));
+                    String.join(File.pathSeparator, classpath), sources, usesLombok ? lombokJar : null, hasPackageInfo);
+            String compilerMessage = compiler.run(command, staging, () -> taskService.isCancelled(task.getId()));
             if (!compilerMessage.isBlank()) {
                 taskService.running(task, PROGRESS_COMPILE, compilerMessage);
             }
-            mergeSourceOutput(group);
+            mergeSourceOutput(output, expected);
         }
     }
 
@@ -287,30 +309,30 @@ public class PatchDirectoryService {
             }
             Path jar = staging.resolve("lombok.jar");
             Files.copy(resource, jar);
-            Files.writeString(staging.resolve(LOMBOK_CONFIG_FILE), LOMBOK_STAGING_CONFIG);
+            Files.writeString(staging.resolve(PatchCompilationInputs.LOMBOK_CONFIG_FILE), LOMBOK_STAGING_CONFIG);
             return jar;
         }
     }
 
     /** 核对 javac 必须产出已确认的类，另外只接受该类所生成的内部 class。 */
-    private void mergeSourceOutput(TargetFiles group) throws IOException {
+    private void mergeSourceOutput(Path output, Map<String, SourceProduct> expectedProducts) throws IOException {
         Set<String> compiled = new LinkedHashSet<>();
-        for (Path file : committer.collectClassFiles(group.compilerOutput())) {
+        for (Path file : committer.collectClassFiles(output)) {
             var identity = PatchDirectoryPlanner.classIdentity(Files.readAllBytes(file));
-            String entry = PatchDirectoryPlanner.entryPath(group.compilerOutput(), file);
-            Integer expected = group.sourceTargets().get(entry);
+            String entry = PatchDirectoryPlanner.entryPath(output, file);
+            SourceProduct expected = expectedProducts.get(entry);
             if (expected == null) {
-                expected = findSourceOwner(group, entry);
+                expected = findSourceOwner(expectedProducts, entry);
             }
-            if (!identity.entry().equals(entry) || expected == null || expected != identity.major()) {
+            if (!identity.entry().equals(entry) || expected == null || expected.major() != identity.major()) {
                 throw new IllegalArgumentException("源码生成了预览范围以外或版本不符的 class：" + entry);
             }
             compiled.add(entry);
-            Path target = group.output().resolve(entry);
+            Path target = expected.destination().resolve(entry);
             Files.createDirectories(target.getParent());
             Files.move(file, target);
         }
-        for (String expected : group.sourceTargets().keySet()) {
+        for (String expected : expectedProducts.keySet()) {
             if (!compiled.contains(expected)) {
                 throw new IllegalArgumentException("源码没有生成预览所对应的 class：" + expected);
             }
@@ -318,11 +340,11 @@ public class PatchDirectoryService {
     }
 
     /** 将编译生成的内部 class 归属到同包、已确认的源码。 */
-    private Integer findSourceOwner(TargetFiles group, String entry) {
+    private SourceProduct findSourceOwner(Map<String, SourceProduct> expectedProducts, String entry) {
         for (int index = entry.lastIndexOf('$'); index > entry.lastIndexOf('/'); index = entry.lastIndexOf('$', index - 1)) {
-            Integer version = group.sourceTargets().get(entry.substring(0, index) + PatchDirectoryPlanner.CLASS_SUFFIX);
-            if (version != null) {
-                return version;
+            SourceProduct owner = expectedProducts.get(entry.substring(0, index) + PatchDirectoryPlanner.CLASS_SUFFIX);
+            if (owner != null) {
+                return owner;
             }
         }
         return null;
@@ -341,7 +363,7 @@ public class PatchDirectoryService {
                     Path destination = root.resolve(entry);
                     String location = PatchDirectoryPlanner.entryPath(extracted, destination);
                     Path expected = realRoot.resolve(location);
-                    if (!destination.getParent().toRealPath().toString().equals(expected.getParent().toString())
+                    if (!hasExpectedParent(destination.getParent(), realRoot, expected.getParent())
                             || Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
                             && (!Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)
                             || !destination.toRealPath().toString().equals(expected.toString()))) {
@@ -356,7 +378,23 @@ public class PatchDirectoryService {
         return result.stream().sorted().toList();
     }
 
+    /** 新包路径允许尚未创建的目录，但已有的最近上级必须仍在预期的真实工作区位置。 */
+    private boolean hasExpectedParent(Path parent, Path realRoot, Path expected) throws IOException {
+        if (!expected.startsWith(realRoot)) {
+            return false;
+        }
+        while (!Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) {
+            parent = parent.getParent();
+            expected = expected.getParent();
+        }
+        return Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) && parent.toRealPath().toString().equals(expected.toString());
+    }
+
     /** 单一写回目标对应的独立暂存目录与源码预期版本。 */
-    private record TargetFiles(Path output, Path sources, Path compilerOutput, Map<String, Integer> sourceTargets) {
+    private record TargetFiles(Path output, Path sources, Map<String, Integer> sourceTargets) {
+    }
+
+    /** javac 产物的归属与预期字节码版本。 */
+    private record SourceProduct(Path destination, int major) {
     }
 }
