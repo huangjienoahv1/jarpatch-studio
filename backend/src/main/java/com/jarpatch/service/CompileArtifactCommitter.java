@@ -60,11 +60,18 @@ public class CompileArtifactCommitter {
     public CompileCommit prepare(ProjectRecord project,
                                  Map<String, Path> compiledOutputs,
                                  Path backupRoot) throws IOException {
+        return prepare(project, compiledOutputs, Map.of(), backupRoot);
+    }
+
+    /** 为覆盖和删除的主 class 以及受影响的嵌套归档建立同一回滚点。 */
+    CompileCommit prepare(ProjectRecord project, Map<String, Path> compiledOutputs, Map<String, Set<String>> removed,
+                          Path backupRoot) throws IOException {
         CompileCommit commit = new CompileCommit();
         Files.createDirectories(backupRoot);
         for (Map.Entry<String, Path> entry : compiledOutputs.entrySet()) {
             if (JarPatchConstants.COMPILE_TARGET_MAIN.equals(entry.getKey())) {
-                backupMainClasses(project, entry.getValue(), backupRoot.resolve(BACKUP_MAIN_DIR), commit);
+                backupMainClasses(project, entry.getValue(), removed.getOrDefault(entry.getKey(), Set.of()),
+                        backupRoot.resolve(BACKUP_MAIN_DIR), commit);
             } else {
                 backupNestedJar(project, entry.getKey(), backupRoot.resolve(BACKUP_NESTED_DIR), commit);
             }
@@ -83,13 +90,24 @@ public class CompileArtifactCommitter {
     public void apply(ProjectRecord project,
                       Map<String, Path> compiledOutputs,
                       BooleanSupplier cancelRequested) throws IOException {
+        apply(project, compiledOutputs, Map.of(), cancelRequested);
+    }
+
+    /** 按编译目标应用已备份的覆盖与删除操作。 */
+    void apply(ProjectRecord project, Map<String, Path> compiledOutputs, Map<String, Set<String>> removed,
+               BooleanSupplier cancelRequested) throws IOException {
         for (Map.Entry<String, Path> entry : compiledOutputs.entrySet()) {
+            Set<String> obsolete = removed.getOrDefault(entry.getKey(), Set.of());
             ensureNotCancelled(cancelRequested);
             if (JarPatchConstants.COMPILE_TARGET_MAIN.equals(entry.getKey())) {
+                for (String name : obsolete) {
+                    ensureNotCancelled(cancelRequested);
+                    Files.deleteIfExists(classRoot(project).resolve(name));
+                }
                 copyCompiledClasses(entry.getValue(), classRoot(project), cancelRequested);
             } else {
                 Path nestedJar = workspaceService.resolveExtracted(project, entry.getKey());
-                archiveService.replaceClassesInJar(nestedJar, entry.getValue(), cancelRequested);
+                archiveService.replaceClassesInJar(nestedJar, entry.getValue(), obsolete, cancelRequested);
             }
         }
     }
@@ -175,16 +193,21 @@ public class CompileArtifactCommitter {
      *
      * @param project     当前项目
      * @param compiledDir 编译产物目录
+     * @param removed 需删除并备份的 class 条目
      * @param backupRoot  本次提交的备份目录
      * @param commit      提交恢复信息
      */
     private void backupMainClasses(ProjectRecord project,
-                                   Path compiledDir,
+                                   Path compiledDir, Set<String> removed,
                                    Path backupRoot,
                                    CompileCommit commit) throws IOException {
         Path targetRoot = classRoot(project);
-        for (Path classFile : collectClassFiles(compiledDir)) {
-            Path relativePath = compiledDir.relativize(classFile);
+        Set<Path> affected = new LinkedHashSet<>();
+        for (Path file : collectClassFiles(compiledDir)) {
+            affected.add(compiledDir.relativize(file));
+        }
+        removed.forEach(name -> affected.add(Path.of(name)));
+        for (Path relativePath : affected) {
             Path target = targetRoot.resolve(relativePath).normalize();
             if (Files.exists(target)) {
                 Path backup = backupRoot.resolve(relativePath).normalize();

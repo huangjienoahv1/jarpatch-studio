@@ -210,7 +210,7 @@ public class DecompilerService {
      * @param cancelRequested 取消检查回调
      * @throws IOException 解压或读取嵌套 Jar 失败时抛出
      */
-    private void decompileArchive(Path archiveFile, Path sourceDir, String classpath, BooleanSupplier cancelRequested) throws IOException {
+    void decompileArchive(Path archiveFile, Path sourceDir, String classpath, BooleanSupplier cancelRequested) throws IOException {
         Path tempDir = Files.createTempDirectory(NESTED_JAR_TEMP_PREFIX);
         try {
             archiveService.unzip(archiveFile, tempDir, cancelRequested);

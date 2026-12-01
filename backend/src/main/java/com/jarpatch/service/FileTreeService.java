@@ -27,16 +27,20 @@ public class FileTreeService {
 
     private final WorkspaceService workspaceService;
     private final FileKindService fileKindService;
+    private final NestedXmlService nestedXmlService;
 
     /**
      * 创建文件树服务。
      *
      * @param workspaceService 工作区服务
      * @param fileKindService  文件类型服务
+     * @param nestedXmlService 子包 XML 服务
      */
-    public FileTreeService(WorkspaceService workspaceService, FileKindService fileKindService) {
+    public FileTreeService(WorkspaceService workspaceService, FileKindService fileKindService,
+                           NestedXmlService nestedXmlService) {
         this.workspaceService = workspaceService;
         this.fileKindService = fileKindService;
+        this.nestedXmlService = nestedXmlService;
     }
 
     /**
@@ -62,7 +66,7 @@ public class FileTreeService {
     }
 
     /**
-     * 按前端展开动作只读取一个目录的直接子节点。
+     * 按前端展开动作读取目录的直接子节点，或列出嵌套 JAR 的 XML。
      *
      * @param project 项目记录
      * @param parentPath 文件树父目录路径，必须位于 sources 或 extracted
@@ -71,6 +75,10 @@ public class FileTreeService {
      */
     public List<FileNode> loadChildren(ProjectRecord project, String parentPath) throws IOException {
         ResolvedTreePath resolved = resolveTreePath(project, parentPath);
+        if (parentPath.startsWith(JarPatchConstants.TREE_EXTRACTED_PREFIX)
+                && nestedXmlService.isArchive(resolved.path())) {
+            return nestedXmlService.list(resolved.root(), resolved.path());
+        }
         if (!Files.isDirectory(resolved.path())) {
             throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_TREE_DIRECTORY_REQUIRED);
         }
@@ -105,8 +113,10 @@ public class FileTreeService {
             node.setChildrenLoaded(false);
         }
         else {
-            node.setHasChildren(false);
-            node.setChildrenLoaded(true);
+            boolean browsableJar = node.getPath().startsWith(JarPatchConstants.TREE_EXTRACTED_PREFIX)
+                    && nestedXmlService.isArchive(path);
+            node.setHasChildren(browsableJar);
+            node.setChildrenLoaded(!browsableJar);
         }
         return node;
     }

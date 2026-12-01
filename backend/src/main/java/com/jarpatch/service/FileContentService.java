@@ -8,6 +8,7 @@ import com.jarpatch.repository.FileChangeRepository;
 import com.jarpatch.repository.ProjectRepository;
 import com.jarpatch.repository.CompiledArtifactRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -23,14 +24,16 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 保真文本文件读写服务。
  * <p>
  * 文件读取入口返回原始文本及字节哈希，不再解码 Java Unicode 转义；保存入口先校验哈希，
  * 再保留原编码、BOM 和换行格式生成新字节。新旧字节相同时不写文件、不记录 file_changes；
- * 发生真实修改时通过同目录临时文件原子替换，并更新 SQLite 修改记录。
+ * 发生真实修改时原子替换文件并更新 SQLite 修改记录；子包 XML 采用同样的文本规则并原子替换子包。
  * </p>
  *
  * @author 黄杰
@@ -54,8 +57,12 @@ public class FileContentService {
             JarPatchConstants.GBK,
             JarPatchConstants.GB_18030);
 
+    private final SourceArtifactService sourceArtifacts;
+    private final CompileArtifactCommitter committer;
+    private final TransactionTemplate transaction;
     private final WorkspaceService workspaceService;
     private final FileKindService fileKindService;
+    private final NestedXmlService nestedXmlService;
     private final FileChangeRepository fileChangeRepository;
     private final ProjectRepository projectRepository;
     private final ClockService clockService;
@@ -68,11 +75,15 @@ public class FileContentService {
      *
      * @param workspaceService     工作区服务
      * @param fileKindService      文件类型服务
+     * @param nestedXmlService     子包 XML 服务
      * @param fileChangeRepository 修改记录仓储
      * @param projectRepository    项目仓储
      * @param clockService         时间服务
      * @param compiledArtifactRepository 编译产物仓储
      * @param projectSettingsService 项目设置服务
+     * @param sourceArtifacts 源码与 class 写回计划
+     * @param committer 备份和恢复文件的提交服务
+     * @param transaction 修改记录与产物归属的事务
      * @param projectOperationLockService 项目操作互斥服务
      */
     public FileContentService(WorkspaceService workspaceService,
@@ -82,9 +93,15 @@ public class FileContentService {
                               ClockService clockService,
                               CompiledArtifactRepository compiledArtifactRepository,
                               ProjectSettingsService projectSettingsService,
-                              ProjectOperationLockService projectOperationLockService) {
+                              ProjectOperationLockService projectOperationLockService,
+                              SourceArtifactService sourceArtifacts, CompileArtifactCommitter committer,
+                              TransactionTemplate transaction, NestedXmlService nestedXmlService) {
+        this.sourceArtifacts = sourceArtifacts;
+        this.committer = committer;
+        this.transaction = transaction;
         this.workspaceService = workspaceService;
         this.fileKindService = fileKindService;
+        this.nestedXmlService = nestedXmlService;
         this.fileChangeRepository = fileChangeRepository;
         this.projectRepository = projectRepository;
         this.clockService = clockService;
@@ -118,13 +135,65 @@ public class FileContentService {
      * @throws IOException 读取失败时抛出
      */
     public FileContentView read(ProjectRecord project, String relativePath, String encoding) throws IOException {
+        boolean explicitEncoding = encoding != null && !encoding.isBlank();
+        if (NestedXmlService.isEntryPath(relativePath)) {
+            String selectedEncoding = explicitEncoding ? normalizeEncoding(encoding)
+                    : projectSettingsService.defaultEncoding(project.getId());
+            FileContentView view = readNestedCurrent(project, relativePath, selectedEncoding, explicitEncoding);
+            if (view == null) {
+                throw new IllegalArgumentException(NestedXmlService.MESSAGE_ENTRY_MISSING);
+            }
+            return view;
+        }
         Path path = resolveEditablePath(project, relativePath);
         ensureWithinEditableLimit(project, Files.size(path));
-        boolean explicitEncoding = encoding != null && !encoding.isBlank();
+        if (fileKindService.detect(path) == FileKind.JAVA) {
+            if (explicitEncoding && !JarPatchConstants.UTF_8.equalsIgnoreCase(normalizeEncoding(encoding))) {
+                throw new IllegalArgumentException(JarPatchConstants.MESSAGE_JAVA_SOURCE_UTF8_ONLY);
+            }
+            return toView(readSnapshot(path, JarPatchConstants.UTF_8, true), false);
+        }
         String selectedEncoding = explicitEncoding
                 ? normalizeEncoding(encoding)
                 : projectSettingsService.defaultEncoding(project.getId());
         return toView(readSnapshot(path, selectedEncoding, explicitEncoding), false);
+    }
+
+    /**
+     * 读取当前子包 XML 的文本快照，供编辑器和差异视图使用。
+     *
+     * @param project 当前项目
+     * @param path 子包 XML 文件树路径
+     * @param encoding 项目默认或文件编码
+     * @param explicitEncoding 是否为用户本次明确选择
+     * @return 文本视图，条目缺失时返回 null
+     * @throws IOException 读取子包失败时抛出
+     */
+    FileContentView readNestedCurrent(ProjectRecord project, String path, String encoding, boolean explicitEncoding)
+            throws IOException {
+        NestedXmlService.EntrySnapshot entry = nestedXmlService.read(project, path,
+                projectSettingsService.maxEditableFileBytes(project.getId()));
+        if (entry == null) {
+            return null;
+        }
+        FileContentView view = toView(readSnapshot(entry.bytes(), encoding, explicitEncoding), false);
+        view.setReadOnly(entry.readOnly());
+        return view;
+    }
+
+    /**
+     * 按资源编码读取导入原件中的子包 XML，供差异视图使用。
+     *
+     * @param project 当前项目
+     * @param path 子包 XML 文件树路径
+     * @param encoding 读取资源使用的编码
+     * @return 导入基线视图，条目缺失时返回 null
+     * @throws IOException 读取原件失败时抛出
+     */
+    FileContentView readNestedBaseline(ProjectRecord project, String path, String encoding) throws IOException {
+        byte[] bytes = nestedXmlService.readBaseline(project, path,
+                projectSettingsService.maxEditableFileBytes(project.getId()));
+        return bytes == null ? null : toView(readSnapshot(bytes, encoding, false), false);
     }
 
     /**
@@ -211,18 +280,22 @@ public class FileContentService {
                                            String content,
                                            String expectedHash,
                                            String encoding) throws IOException {
+        if (NestedXmlService.isEntryPath(relativePath)) {
+            return saveNestedWithinLock(project, relativePath, content, expectedHash, encoding);
+        }
         Path path = resolveEditablePath(project, relativePath);
         ensureWithinEditableLimit(project, Files.size(path));
+        FileKind kind = fileKindService.detect(path);
         String selectedEncoding = encoding == null || encoding.isBlank()
-                ? projectSettingsService.defaultEncoding(project.getId())
+                ? (kind == FileKind.JAVA ? JarPatchConstants.UTF_8 : projectSettingsService.defaultEncoding(project.getId()))
                 : normalizeEncoding(encoding);
         // 编译固定以 UTF-8 读取 sources 源码，Java 文件若按 GBK 等编码保存，重新编译后中文字符串会乱码，
         // 因此在保存入口直接阻止非 UTF-8 的 Java 源码写盘。
-        FileKind kind = fileKindService.detect(path);
         if (kind == FileKind.JAVA && !JarPatchConstants.UTF_8.equalsIgnoreCase(selectedEncoding)) {
             throw new IllegalArgumentException(JarPatchConstants.MESSAGE_JAVA_SOURCE_UTF8_ONLY);
         }
-        TextSnapshot original = readSnapshot(path, selectedEncoding, encoding != null && !encoding.isBlank());
+        TextSnapshot original = readSnapshot(path, selectedEncoding,
+                kind == FileKind.JAVA || encoding != null && !encoding.isBlank());
         if (expectedHash == null || !expectedHash.equals(original.hash)) {
             throw new IllegalStateException(JarPatchConstants.MESSAGE_FILE_CHANGED_EXTERNALLY);
         }
@@ -232,28 +305,118 @@ public class FileContentService {
             return toView(original, false);
         }
 
-        atomicWrite(path, updatedBytes);
-        if (kind == FileKind.JAVA) {
-            compiledArtifactRepository.clear(project.getId());
-        }
-        String now = clockService.now();
         Path baselinePath = workspaceService.resolveBaseline(project, relativePath);
-        if (Files.isRegularFile(baselinePath)) {
-            TextSnapshot baseline = readSnapshot(baselinePath, original.charset.name(), false);
-            TextSnapshot current = readSnapshot(path, original.charset.name(), false);
-            if (baseline.hash.equals(current.hash)) {
-                fileChangeRepository.delete(project.getId(), relativePath);
-            } else {
-                fileChangeRepository.upsert(project.getId(), relativePath, kind.getCode(),
-                        baseline.hash, current.hash, original.charset.name(), now);
+        String baselineHash = Files.isRegularFile(baselinePath) ? sha256(Files.readAllBytes(baselinePath)) : null;
+        String updatedHash = sha256(updatedBytes);
+        boolean atBaseline = updatedHash.equals(baselineHash);
+        boolean restoreClasses = atBaseline && kind == FileKind.JAVA
+                && relativePath.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX);
+        Path staging = null;
+        CompileArtifactCommitter.CompileCommit backup = null;
+        boolean written = false;
+        boolean keepBackup = false;
+        try {
+            if (restoreClasses) {
+                staging = Files.createTempDirectory(workspaceService.compiledDir(project), ".restore-");
+                String target = CompileService.resolveCompileTarget(relativePath);
+                var outputs = Map.of(target, Files.createDirectory(staging.resolve("classes")));
+                var plan = sourceArtifacts.plan(project, Map.of(target, List.of(relativePath)), outputs, staging, true);
+                if (!plan.removed().isEmpty() || !committer.collectClassFiles(outputs.get(target)).isEmpty()) {
+                    backup = committer.prepare(project, outputs, plan.removed(), staging.resolve("backup"));
+                    committer.apply(project, outputs, plan.removed(), () -> false);
+                    sourceArtifacts.restoreOriginalContainers(project, plan);
+                }
             }
-        } else {
+            atomicWrite(path, updatedBytes);
+            written = true;
             TextSnapshot current = readSnapshot(path, original.charset.name(), false);
-            fileChangeRepository.upsert(project.getId(), relativePath, kind.getCode(),
-                    null, current.hash, original.charset.name(), now);
+            transaction.executeWithoutResult(status -> {
+                String now = clockService.now();
+                if (kind == FileKind.JAVA) {
+                    compiledArtifactRepository.clear(project.getId());
+                }
+                if (restoreClasses) {
+                    compiledArtifactRepository.updateSourceArtifacts(project.getId(), List.of(relativePath), List.of());
+                }
+                if (atBaseline) {
+                    fileChangeRepository.delete(project.getId(), relativePath);
+                } else {
+                    fileChangeRepository.upsert(project.getId(), relativePath, kind.getCode(),
+                            baselineHash, current.hash, original.charset.name(), now);
+                }
+                projectRepository.touch(project.getId(), now);
+            });
+            return toView(current, true);
+        } catch (RuntimeException | IOException failure) {
+            try {
+                if (written) {
+                    atomicWrite(path, original.bytes);
+                }
+                if (backup != null) {
+                    committer.restore(backup);
+                }
+            } catch (IOException rollback) {
+                keepBackup = true;
+                failure.addSuppressed(rollback);
+                throw new IOException("保存回滚失败，恢复目录：" + staging, failure);
+            }
+            throw failure;
+        } finally {
+            if (staging != null && !keepBackup) {
+                committer.deleteTree(staging);
+            }
         }
-        projectRepository.touch(project.getId(), now);
-        return toView(readSnapshot(path, original.charset.name(), false), true);
+    }
+
+    /**
+     * 在项目锁内校验并保存子包 XML，按导入原件记录资源差异。
+     *
+     * @param project 当前项目
+     * @param path 子包 XML 文件树路径
+     * @param content 编辑器文本
+     * @param expectedHash 打开时的哈希
+     * @param encoding 打开时使用的编码，可为空
+     * @return 保存后的文件视图
+     * @throws IOException 子包读取或替换失败时抛出
+     */
+    private FileContentView saveNestedWithinLock(ProjectRecord project, String path, String content,
+                                                 String expectedHash, String encoding) throws IOException {
+        long maxBytes = projectSettingsService.maxEditableFileBytes(project.getId());
+        NestedXmlService.EntrySnapshot entry = nestedXmlService.read(project, path, maxBytes);
+        if (entry == null) {
+            throw new IllegalArgumentException(NestedXmlService.MESSAGE_ENTRY_MISSING);
+        }
+        if (entry.readOnly()) {
+            throw new IllegalArgumentException(NestedXmlService.MESSAGE_SIGNED_JAR);
+        }
+        boolean explicitEncoding = encoding != null && !encoding.isBlank();
+        String selected = explicitEncoding ? normalizeEncoding(encoding)
+                : projectSettingsService.defaultEncoding(project.getId());
+        TextSnapshot original = readSnapshot(entry.bytes(), selected, explicitEncoding);
+        if (!original.hash.equals(expectedHash)) {
+            throw new IllegalStateException(JarPatchConstants.MESSAGE_FILE_CHANGED_EXTERNALLY);
+        }
+        byte[] bytes = encode(content == null ? JarPatchConstants.EMPTY_TEXT : content, original);
+        ensureWithinEditableLimit(project, bytes.length);
+        if (Arrays.equals(original.bytes, bytes)) {
+            return toView(original, false);
+        }
+        TextSnapshot updated = readSnapshot(bytes, original.charset.name(), false);
+        byte[] baseline = nestedXmlService.readBaseline(project, path, maxBytes);
+        String baselineHash = baseline == null ? null : sha256(baseline);
+        boolean atBaseline = updated.hash.equals(baselineHash);
+        nestedXmlService.replace(project, path, original.bytes, bytes, atBaseline,
+                () -> transaction.executeWithoutResult(status -> {
+                    String now = clockService.now();
+                    if (atBaseline) {
+                        fileChangeRepository.delete(project.getId(), path);
+                    } else {
+                        fileChangeRepository.upsert(project.getId(), path, FileKind.NESTED_XML.getCode(),
+                                baselineHash, updated.hash, updated.charset.name(), now);
+                    }
+                    projectRepository.touch(project.getId(), now);
+                }));
+        return toView(updated, true);
     }
 
     /**
@@ -278,7 +441,18 @@ public class FileContentService {
      * @throws IOException 读取失败时抛出
      */
     private TextSnapshot readSnapshot(Path path, String selectedEncoding, boolean explicitEncoding) throws IOException {
-        byte[] bytes = Files.readAllBytes(path);
+        return readSnapshot(Files.readAllBytes(path), selectedEncoding, explicitEncoding);
+    }
+
+    /**
+     * 将本机文件或子包条目字节解码为保真文本快照。
+     *
+     * @param bytes 原始字节
+     * @param selectedEncoding 文件级选择或项目默认编码
+     * @param explicitEncoding 是否为用户本次明确选择
+     * @return 原始文本快照
+     */
+    private TextSnapshot readSnapshot(byte[] bytes, String selectedEncoding, boolean explicitEncoding) {
         Charset charset = Charset.forName(normalizeEncoding(selectedEncoding));
         byte[] bom = new byte[0];
         int offset = 0;
@@ -461,9 +635,9 @@ public class FileContentService {
      * @param bytes 原始字节
      * @return 小写十六进制哈希
      */
-    private String sha256(byte[] bytes) {
+    static String sha256(byte[] bytes) {
         try {
-            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance(HASH_ALGORITHM).digest(bytes));
+            return HexFormat.of().formatHex(MessageDigest.getInstance(HASH_ALGORITHM).digest(bytes));
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException(JarPatchConstants.MESSAGE_SHA256_UNAVAILABLE, exception);
         }

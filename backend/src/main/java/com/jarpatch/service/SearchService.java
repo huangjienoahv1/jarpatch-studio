@@ -155,7 +155,7 @@ public class SearchService {
             return;
         }
         searchFileContent(treePath, file, keyword,
-                fileEncodings.getOrDefault(treePath, defaultEncoding), results);
+                kind == FileKind.JAVA ? JarPatchConstants.UTF_8 : fileEncodings.getOrDefault(treePath, defaultEncoding), results);
     }
 
     /**

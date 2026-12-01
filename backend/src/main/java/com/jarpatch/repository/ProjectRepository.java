@@ -111,6 +111,7 @@ public class ProjectRepository {
         jdbcTemplate.update("DELETE FROM tasks WHERE project_id = ?", id);
         jdbcTemplate.update("DELETE FROM file_changes WHERE project_id = ?", id);
         jdbcTemplate.update("DELETE FROM export_records WHERE project_id = ?", id);
+        jdbcTemplate.update("DELETE FROM source_artifacts WHERE project_id = ?", id);
         jdbcTemplate.update("DELETE FROM compiled_artifacts WHERE project_id = ?", id);
         jdbcTemplate.update("DELETE FROM patch_artifacts WHERE project_id = ?", id);
         jdbcTemplate.update("DELETE FROM export_validations WHERE project_id = ?", id);

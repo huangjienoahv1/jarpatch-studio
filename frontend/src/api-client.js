@@ -93,6 +93,7 @@
     if (!body || !body.success) {
       const error = new Error(body && body.message ? body.message : MESSAGE_OPERATION_FAILED);
       error.httpStatus = response.status;
+      error.data = body && body.data;
       throw error;
     }
     return body.data;

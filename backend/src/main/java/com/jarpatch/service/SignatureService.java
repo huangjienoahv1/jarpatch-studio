@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Jar/War 根签名文件识别服务。
@@ -63,10 +64,35 @@ public class SignatureService {
      * @return 是签名文件时返回 true
      */
     private boolean isSignatureFile(Path path) {
-        String fileName = path.getFileName().toString().toUpperCase();
+        return isSignatureName(path.getFileName().toString());
+    }
+
+    /**
+     * 检查归档根 META-INF 中的签名条目。
+     *
+     * @param entryName 归档内相对路径
+     * @return 是否为签名条目
+     */
+    static boolean isArchiveSignatureEntry(String entryName) {
+        String prefix = "META-INF/";
+        if (!entryName.regionMatches(true, 0, prefix, 0, prefix.length())) {
+            return false;
+        }
+        String name = entryName.substring(prefix.length());
+        return name.indexOf('/') < 0 && isSignatureName(name);
+    }
+
+    /**
+     * 按标准签名前缀和后缀识别签名文件名。
+     *
+     * @param name 不含目录的文件名
+     * @return 是否为签名文件
+     */
+    private static boolean isSignatureName(String name) {
+        String fileName = name.toUpperCase(Locale.ROOT);
         int dotIndex = fileName.lastIndexOf('.');
         String extension = dotIndex < 0 ? JarPatchConstants.EMPTY_TEXT
-                : fileName.substring(dotIndex + 1).toLowerCase();
+                : fileName.substring(dotIndex + 1).toLowerCase(Locale.ROOT);
         return fileName.startsWith(SIGNATURE_PREFIX) || JarPatchConstants.SIGNATURE_EXTENSIONS.contains(extension);
     }
 }

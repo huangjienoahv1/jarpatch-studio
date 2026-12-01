@@ -39,6 +39,8 @@ public class DatabaseInitializer {
     private static final int MIGRATION_USER_AUTH_MANAGEMENT = 7;
     private static final int MIGRATION_PATCH_ARTIFACTS = 8;
 
+    private static final int MIGRATION_SOURCE_ARTIFACTS = 9;
+
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
     private final ClockService clockService;
@@ -89,6 +91,19 @@ public class DatabaseInitializer {
         applyMigration(MIGRATION_USER_AUTH_MANAGEMENT, "user_auth_management",
                 this::createUserAuthManagementSchema);
         applyMigration(MIGRATION_PATCH_ARTIFACTS, "patch_artifacts", this::createPatchArtifactSchema);
+        applyMigration(MIGRATION_SOURCE_ARTIFACTS, "source_artifacts", this::createSourceArtifactSchema);
+    }
+
+    /** 保存每个源码的产物归属、覆盖前字节和最后提交摘要；空摘要表示该条目已删除。 */
+    private void createSourceArtifactSchema() {
+        jdbcTemplate.execute("""
+                CREATE TABLE source_artifacts (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    artifact_path TEXT NOT NULL, source_path TEXT NOT NULL,
+                    original_bytes BLOB, output_hash TEXT,
+                    PRIMARY KEY(project_id, artifact_path))
+                """);
+        jdbcTemplate.execute("CREATE INDEX idx_source_artifacts_owner ON source_artifacts(project_id, source_path)");
     }
 
     /**

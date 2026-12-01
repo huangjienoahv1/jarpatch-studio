@@ -645,11 +645,11 @@
           <h3 id="help-editor" tabindex="-1">文件浏览、编辑与预览</h3>
           <dl>
             <dt>文件树（sources 与 extracted）</dt>
-            <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>；<code>extracted</code> 为解压后的原始包内容，文本与配置文件可直接编辑，二进制与签名文件只读展示。</dd>
+            <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>。在 <code>extracted</code> 展开子包可打开其中的 XML。未签名子包的 XML 保存后可直接导出主包，已签名子包的 XML 仅可查看。点击工具栏「替换子包」并选择本地 JAR，程序会定位唯一同名的子包供确认。遇到文件名不同或多个同名子包时，可从文件树点击目标子包旁的「替换」。确认替换后再导出主包。</dd>
             <dt>文件树效率工具与搜索</dt>
             <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果自动高亮关键字，点 <code>×</code> 可清空搜索返回完整文件树。</dd>
             <dt>多文件标签栏与路径复制</dt>
-            <dd>打开多个文件时会在编辑器顶部形成标签栏，方便快速切换；存在未保存修改的文件会显示橙色圆点。路径面包屑旁提供「复制当前文件相对路径」按钮。</dd>
+            <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点；点击「全部保存并编译」可一起保存。编译失败时点击「编译问题」中的条目可定位到源码行。路径面包屑旁提供「复制当前文件相对路径」按钮。</dd>
             <dt>编码切换与保存</dt>
             <dd>文件编码选择器位于<strong>窗口右下角 IDE 状态栏</strong>。Java 源码固定按 <code>UTF-8</code> 保存与编译；无 BOM 的资源文件出现乱码时，可显式切换为 <code>GBK</code>、<code>GB18030</code>、<code>UTF-16LE/BE</code> 重新打开。按 <kbd>Ctrl+S</kbd>（macOS 为 <kbd>⌘S</kbd>）或点「保存」写入工作区，保留原有 BOM 与换行符，且外部内容变更时会阻止误覆盖。</dd>
             <dt>中文显示与中文预览（Unicode 转义解码）</dt>
@@ -1301,6 +1301,10 @@
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6m-3-3h6"/></svg>
                 <span class="btn-label">导入补丁目录</span>
               </button>
+              <button id="replaceNestedArchiveBtn" class="tool-btn" type="button" disabled aria-haspopup="dialog" title="选择本地 JAR，自动匹配主包内的同名子包">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h15m-4-4 4 4-4 4m5 6H5m4-4-4 4 4 4"/></svg>
+                <span class="btn-label">替换子包</span>
+              </button>
               <button id="diffBtn" class="tool-btn" type="button" disabled title="查看与导入基线的源码、资源和 class 差异">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M4 7h5M6.5 4.5v5M15 17h5M15 7h5"/></svg>
                 <span class="btn-label">差异</span>
@@ -1411,6 +1415,10 @@
             <button id="retryCompileBtn" class="tool-btn task-action" type="button" hidden>重新编译</button>
             <button id="dismissTaskBtn" class="tool-btn task-action" type="button" hidden>关闭提示</button>
           </div>
+          <details id="compileDiagnostics" class="compile-diagnostics" hidden>
+            <summary>编译问题</summary>
+            <div id="compileDiagnosticList"></div>
+          </details>
         </section>
 
         <section id="contentGrid" class="content-grid">

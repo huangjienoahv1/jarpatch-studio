@@ -167,8 +167,15 @@ public class ArchiveService {
      * @throws IOException 读取或写入 Jar 失败时抛出
      */
     public void replaceClassesInJar(Path jarFile, Path compiledDir, BooleanSupplier cancelRequested) throws IOException {
+        replaceClassesInJar(jarFile, compiledDir, Set.of(), cancelRequested);
+    }
+
+    /** 在一次原子替换中同时写入新产物和移除已失效的条目。 */
+    void replaceClassesInJar(Path jarFile, Path compiledDir, Set<String> removed, BooleanSupplier cancelRequested)
+            throws IOException {
         Path tempFile = Files.createTempFile(jarFile.getParent(), jarFile.getFileName().toString(), ".tmp");
         Set<String> replacementEntries = collectClassEntries(compiledDir);
+        replacementEntries.addAll(removed);
         try {
             try (ZipFile originalJar = new ZipFile(jarFile.toFile());
                  ZipOutputStream zipOutputStream = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(tempFile)))) {
@@ -182,6 +189,34 @@ public class ArchiveService {
             }
         } finally {
             Files.deleteIfExists(tempFile);
+        }
+    }
+
+    /**
+     * 将工作区子包的一个现有条目更新到暂存 JAR，保留其余条目及其压缩方法。
+     *
+     * @param original 原始子包
+     * @param entry 待更新条目
+     * @param bytes 新内容
+     * @param target 由调用方原子发布的暂存文件
+     * @throws IOException 复制或写入归档失败时抛出
+     */
+    void writeUpdatedEntry(ZipFile original, ZipEntry entry, byte[] bytes, Path target) throws IOException {
+        try (ZipOutputStream output = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(target)))) {
+            output.setComment(original.getComment());
+            copyOriginalEntries(original, output, Set.of(entry.getName()), () -> false);
+            ZipEntry updated = new ZipEntry(entry.getName());
+            updated.setTime(entry.getTime());
+            updated.setComment(entry.getComment());
+            updated.setMethod(entry.getMethod());
+            if (entry.getMethod() == ZipEntry.STORED) {
+                CRC32 crc32 = new CRC32();
+                crc32.update(bytes);
+                configureStoredEntry(updated, bytes.length, crc32.getValue());
+            }
+            output.putNextEntry(updated);
+            output.write(bytes);
+            output.closeEntry();
         }
     }
 
@@ -260,6 +295,7 @@ public class ArchiveService {
             }
             ZipEntry newEntry = new ZipEntry(entry.getName());
             newEntry.setTime(entry.getTime());
+            newEntry.setComment(entry.getComment());
             newEntry.setMethod(entry.getMethod());
             if (entry.getMethod() == ZipEntry.STORED) {
                 // STORED 条目必须在写入前声明大小和 CRC，否则 ZipOutputStream 无法校验内容。
@@ -269,7 +305,9 @@ public class ArchiveService {
             }
             zipOutputStream.putNextEntry(newEntry);
             if (!entry.isDirectory()) {
-                copy(originalJar.getInputStream(entry), zipOutputStream, cancelRequested);
+                try (InputStream input = originalJar.getInputStream(entry)) {
+                    copy(input, zipOutputStream, cancelRequested);
+                }
             }
             zipOutputStream.closeEntry();
         }
@@ -450,10 +488,21 @@ public class ArchiveService {
                 crc32.update(buffer, 0, length);
             }
         }
+        configureStoredEntry(entry, size, crc32.getValue());
+    }
+
+    /**
+     * 声明 STORED 条目所需的大小与校验值。
+     *
+     * @param entry 待写入的 ZIP 条目
+     * @param size 原始内容大小
+     * @param crc 原始内容的 CRC-32
+     */
+    private void configureStoredEntry(ZipEntry entry, long size, long crc) {
         entry.setMethod(ZipEntry.STORED);
         entry.setSize(size);
         entry.setCompressedSize(size);
-        entry.setCrc(crc32.getValue());
+        entry.setCrc(crc);
     }
 
     /**

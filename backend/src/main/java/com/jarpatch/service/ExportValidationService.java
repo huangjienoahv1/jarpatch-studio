@@ -3,6 +3,7 @@ package com.jarpatch.service;
 import com.jarpatch.common.JarPatchConstants;
 import com.jarpatch.model.ExportValidationResult;
 import com.jarpatch.model.ProjectRecord;
+import com.jarpatch.repository.CompiledArtifactRepository;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedInputStream;
@@ -14,9 +15,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -62,14 +65,21 @@ public class ExportValidationService {
     private static final String ERROR_SIGNATURE_PREFIX = "失效签名仍存在";
 
     private final WorkspaceService workspaceService;
+    private final CompiledArtifactRepository artifacts;
+    private final NestedArchiveReplacementService nestedArchives;
 
     /**
      * 创建导出结构校验服务。
      *
      * @param workspaceService 工作区服务
+     * @param artifacts 已登记的源码 class 摘要
+     * @param nestedArchives 已确认的整包替换基线
      */
-    public ExportValidationService(WorkspaceService workspaceService) {
+    public ExportValidationService(WorkspaceService workspaceService, CompiledArtifactRepository artifacts,
+                                   NestedArchiveReplacementService nestedArchives) {
+        this.artifacts = artifacts;
         this.workspaceService = workspaceService;
+        this.nestedArchives = nestedArchives;
     }
 
     /**
@@ -94,6 +104,7 @@ public class ExportValidationService {
             validateLayout(project, zipFile, result);
             validateChangedResources(project, zipFile, changedFiles, result);
             validateCompiledArtifacts(project, zipFile, compiledArtifacts, result);
+            validateClassChanges(project, zipFile, Set.copyOf(compiledArtifacts), result);
             validateStoredNestedJars(project, zipFile, result);
             validateSignatures(zipFile, signaturesRemoved, result);
         } catch (RuntimeException | IOException exception) {
@@ -102,6 +113,84 @@ public class ExportValidationService {
         }
         result.setValid(result.getErrors().isEmpty());
         return result;
+    }
+
+    /** 将临时包与导入原件或已确认的整包替换基线、已提交摘要核对，识别未登记的 class 变化。 */
+    private void validateClassChanges(ProjectRecord project, ZipFile output, Set<String> committed,
+                                      ExportValidationResult result) throws IOException {
+        Path original = workspaceService.projectRoot(project).resolve(JarPatchConstants.WORKSPACE_ORIGINAL_DIR)
+                .resolve(Path.of(project.getOriginalPath()).getFileName());
+        Map<String, String> hashes = artifacts.outputHashes(project.getId());
+        var replacements = nestedArchives.replacements(project);
+        try (ZipFile base = new ZipFile(original.toFile())) {
+            compareClasses(base, output, "", hashes, committed, result);
+            for (ZipEntry nested : base.stream()
+                    .filter(entry -> !entry.isDirectory() && entry.getName().toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .toList()) {
+                ZipEntry exported = output.getEntry(nested.getName());
+                String prefix = nested.getName() + NESTED_ARTIFACT_SEPARATOR;
+                if (exported == null) {
+                    result.getErrors().add("导出包缺少原有嵌套 JAR：" + nested.getName());
+                    continue;
+                }
+                Path approved = nestedArchives.approvedSnapshot(project, nested.getName(), replacements);
+                if (approved == null && sameEntry(nested, exported)
+                        && hashes.keySet().stream().noneMatch(key -> key.startsWith(prefix))) {
+                    continue;
+                }
+                Path staging = Files.createTempDirectory(workspaceService.compiledDir(project), ".check-");
+                Path before = staging.resolve("original.jar");
+                Path after = staging.resolve("exported.jar");
+                try {
+                    if (approved == null) {
+                        try (var originalStream = base.getInputStream(nested)) {
+                            Files.copy(originalStream, before);
+                        }
+                    }
+                    try (var outputStream = output.getInputStream(exported)) {
+                        Files.copy(outputStream, after);
+                    }
+                    Path reference = approved == null ? before : approved;
+                    try (ZipFile oldJar = new ZipFile(reference.toFile()); ZipFile newJar = new ZipFile(after.toFile())) {
+                        compareClasses(oldJar, newJar, prefix, hashes, committed, result);
+                    }
+                } finally {
+                    Files.deleteIfExists(after);
+                    Files.deleteIfExists(before);
+                    Files.deleteIfExists(staging);
+                }
+            }
+        }
+    }
+
+    /** 对新版本产物核对 SHA-256 和删除状态，对历史清单以外的变化阻止发布。 */
+    private void compareClasses(ZipFile base, ZipFile output, String prefix, Map<String, String> hashes,
+                                Set<String> committed, ExportValidationResult result) throws IOException {
+        Set<String> names = new LinkedHashSet<>();
+        base.stream().map(ZipEntry::getName).filter(name -> name.endsWith(".class")).forEach(names::add);
+        output.stream().map(ZipEntry::getName).filter(name -> name.endsWith(".class")).forEach(names::add);
+        for (String name : names) {
+            String path = prefix + name;
+            ZipEntry actual = output.getEntry(name);
+            if (hashes.containsKey(path)) {
+                String hash = null;
+                if (actual != null) {
+                    try (var input = output.getInputStream(actual)) {
+                        hash = HexFormat.of().formatHex(digest(input));
+                    }
+                }
+                if (!Objects.equals(hash, hashes.get(path))) {
+                    result.getErrors().add("class 与最后一次编译结果不符：" + path);
+                }
+            } else if (!committed.contains(path) && !sameEntry(base.getEntry(name), actual)) {
+                result.getErrors().add("发现未登记的 class 变化，请重新编译对应修改；如要撤回，可从原包重新导入：" + path);
+            }
+        }
+    }
+
+    /** 用 ZIP 中的未压缩长度和 CRC 判断未登记条目是否仍与原件一致。 */
+    static boolean sameEntry(ZipEntry a, ZipEntry b) {
+        return a != null && b != null && a.getSize() == b.getSize() && a.getCrc() == b.getCrc();
     }
 
     /**
@@ -152,7 +241,7 @@ public class ExportValidationService {
     }
 
     /**
-     * 校验所有 extracted 资源修改均以当前字节进入导出包。
+     * 校验资源修改随当前文件或其所在子包逐字节进入导出包。
      *
      * @param project      项目记录
      * @param zipFile      导出包
@@ -164,11 +253,19 @@ public class ExportValidationService {
                                           ZipFile zipFile,
                                           List<String> changedFiles,
                                           ExportValidationResult result) throws IOException {
+        Set<String> validatedEntries = new LinkedHashSet<>();
         for (String changedFile : changedFiles) {
-            if (!changedFile.startsWith(JarPatchConstants.TREE_EXTRACTED_PREFIX)) {
+            String entryName;
+            if (changedFile.startsWith(JarPatchConstants.TREE_EXTRACTED_PREFIX)) {
+                entryName = changedFile.substring(JarPatchConstants.TREE_EXTRACTED_PREFIX.length());
+            } else if (NestedXmlService.isEntryPath(changedFile)) {
+                entryName = NestedXmlService.archiveEntryName(changedFile);
+            } else {
                 continue;
             }
-            String entryName = changedFile.substring(JarPatchConstants.TREE_EXTRACTED_PREFIX.length());
+            if (!validatedEntries.add(entryName)) {
+                continue;
+            }
             Path currentFile = workspaceService.resolveExtracted(project, entryName);
             ZipEntry exportedEntry = zipFile.getEntry(entryName);
             if (!Files.isRegularFile(currentFile) || exportedEntry == null

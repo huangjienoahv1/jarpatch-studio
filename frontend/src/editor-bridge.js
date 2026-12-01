@@ -240,14 +240,7 @@ class JavaLanguageClient {
   async stop() {
     this.stopping = true;
     try {
-      if (this.changeTimer) {
-        clearTimeout(this.changeTimer);
-        this.changeTimer = null;
-      }
-      if (this.documentUri && this.initialized) {
-        this.notify('textDocument/didClose', { textDocument: { uri: this.documentUri } });
-      }
-      this.documentUri = null;
+      this.closeDocument();
       for (const disposable of this.disposables.splice(0)) {
         disposable.dispose();
       }
@@ -287,6 +280,16 @@ class JavaLanguageClient {
     }
   }
 
+  /** 结束当前语言服务文档会话，取消待发送的旧模型变更。 */
+  closeDocument() {
+    clearTimeout(this.changeTimer);
+    this.changeTimer = null;
+    if (this.documentUri && this.initialized) {
+      this.notify('textDocument/didClose', { textDocument: { uri: this.documentUri } });
+    }
+    this.documentUri = null;
+  }
+
   /**
    * 为当前 Monaco 模型发送 didOpen，并关闭上一个文档。
    *
@@ -296,12 +299,12 @@ class JavaLanguageClient {
     if (!this.initialized) {
       return;
     }
-    clearTimeout(this.changeTimer);
-    this.changeTimer = null;
     const nextUri = model.uri.toString();
-    if (this.documentUri && this.documentUri !== nextUri) {
-      this.notify('textDocument/didClose', { textDocument: { uri: this.documentUri } });
+    if (this.documentUri === nextUri) {
+      this.syncDocumentChange(model);
+      return;
     }
+    this.closeDocument();
     this.documentUri = nextUri;
     this.documentVersion = model.getVersionId();
     this.notify('textDocument/didOpen', {
@@ -765,7 +768,7 @@ class JavaLanguageClient {
     }
     for (const group of groups) {
       const model = monaco.editor.getModel(monaco.Uri.parse(group.uri));
-      if (!model) {
+      if (model !== this.facade.model || !model) {
         return false;
       }
     }
@@ -854,24 +857,23 @@ class MonacoEditorFacade {
    */
   openDocument(document) {
     const uri = monaco.Uri.file(document.absolutePath);
-    let nextModel = monaco.editor.getModel(uri);
+    let nextModel = document.model || monaco.editor.getModel(uri);
     this.programmaticChange = true;
     try {
-      if (nextModel) {
+      if (nextModel && !document.model) {
         nextModel.setValue(document.content);
         monaco.editor.setModelLanguage(nextModel, document.language || detectLanguage(document.path));
-      } else {
+      } else if (!nextModel) {
         nextModel = monaco.editor.createModel(
           document.content,
           document.language || detectLanguage(document.path),
           uri
         );
       }
-      const previousModel = this.model;
       this.model = nextModel;
       this.editor.setModel(nextModel);
-      if (previousModel && previousModel !== nextModel) {
-        previousModel.dispose();
+      if (document.viewState) {
+        this.editor.restoreViewState(document.viewState);
       }
     } finally {
       this.programmaticChange = false;
@@ -887,6 +889,7 @@ class MonacoEditorFacade {
    * 关闭当前文件模型并清空编辑区。
    */
   closeDocument() {
+    this.languageClient.closeDocument();
     if (this.model) {
       this.model.dispose();
       this.model = null;
@@ -1113,6 +1116,20 @@ class MonacoEditorFacade {
     this.editor.focus();
   }
 
+  /** 保存当前标签的光标、选区、折叠和滚动位置。 */
+  saveViewState() {
+    return this.editor.saveViewState();
+  }
+
+  /** 直接用 Monaco 行号定位搜索结果或 javac 报错。 */
+  focusLine(lineNumber) {
+    if (!this.model) return;
+    const position = { lineNumber: Math.min(Math.max(1, lineNumber), this.model.getLineCount()), column: 1 };
+    this.editor.setPosition(position);
+    this.editor.revealPositionInCenter(position);
+    this.editor.focus();
+  }
+
   /**
    * 根据 textarea 字符偏移兼容设置 Monaco 光标位置。
    *
@@ -1203,9 +1220,13 @@ class MonacoEditorFacade {
   }
 
   set disabled(value) {
+    this.setReadOnly(value, Boolean(value));
+  }
+
+  setReadOnly(value, dimmed = false) {
     this.readOnly = Boolean(value);
     this.editor.updateOptions({ readOnly: this.readOnly });
-    this.container.classList.toggle('disabled', this.readOnly);
+    this.container.classList.toggle('disabled', dimmed);
   }
 
   get hidden() {

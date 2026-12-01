@@ -36,6 +36,7 @@ final class DecompiledSourceRecovery {
     private final WorkspaceService workspaceService;
     private final CfrBatchDecompiler decompiler;
     private final JavaUnicodeEscapeService javaUnicodeEscapeService;
+    private final NestedArchiveReplacementService nestedArchives;
 
     /**
      * 复用项目的基线路径校验、CFR 源码输出与中文 Unicode 等价规整能力。
@@ -43,13 +44,16 @@ final class DecompiledSourceRecovery {
      * @param workspaceService         项目工作区服务
      * @param decompiler               CFR 反编译组件
      * @param javaUnicodeEscapeService Java 中文 Unicode 转义还原服务
+     * @param nestedArchives 子包替换基线
      */
     DecompiledSourceRecovery(WorkspaceService workspaceService,
                              CfrBatchDecompiler decompiler,
-                             JavaUnicodeEscapeService javaUnicodeEscapeService) {
+                             JavaUnicodeEscapeService javaUnicodeEscapeService,
+                             NestedArchiveReplacementService nestedArchives) {
         this.workspaceService = workspaceService;
         this.decompiler = decompiler;
         this.javaUnicodeEscapeService = javaUnicodeEscapeService;
+        this.nestedArchives = nestedArchives;
     }
 
     /**
@@ -93,6 +97,15 @@ final class DecompiledSourceRecovery {
         }
 
         Files.createDirectories(staging);
+        if (!JarPatchConstants.COMPILE_TARGET_MAIN.equals(target)) {
+            Path approved = nestedArchives.approvedSnapshot(project, target);
+            if (approved != null) {
+                try (ZipFile nested = new ZipFile(approved.toFile())) {
+                    return recover(nested, "", target, sources, candidatesBySource,
+                            approved + File.pathSeparator + classpath, staging, ensureActive);
+                }
+            }
+        }
         try (ZipFile outer = new ZipFile(original.toFile())) {
             if (JarPatchConstants.COMPILE_TARGET_MAIN.equals(target)) {
                 return recover(outer, mainPrefix, target, sources, candidatesBySource, classpath, staging, ensureActive);

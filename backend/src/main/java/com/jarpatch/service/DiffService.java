@@ -21,7 +21,7 @@ import java.util.TreeSet;
  * 项目导出前可靠差异服务。
  * <p>
  * 服务从导入时固定 baseline 与当前工作区收集可编辑文件并按原始字节 SHA-256 比较，
- * 返回真实源码/资源差异；已提交 class 清单直接读取编译和补丁产物记录，不用文件名猜测。
+ * 返回真实源码/资源差异。已保存的子包 XML 从导入原件和当前子包读取；class 清单使用编译和补丁产物记录。
  * </p>
  *
  * @author 黄杰
@@ -77,6 +77,8 @@ public class DiffService {
         Set<String> paths = new TreeSet<>();
         collectEditablePaths(workspaceService.baselineDir(project), paths);
         collectEditablePaths(workspaceService.projectRoot(project), paths);
+        fileChangeRepository.findPaths(project.getId()).stream()
+                .filter(NestedXmlService::isEntryPath).forEach(paths::add);
 
         List<FileDiff> sourceDiffs = new ArrayList<>();
         List<FileDiff> resourceDiffs = new ArrayList<>();
@@ -92,11 +94,41 @@ public class DiffService {
             }
         }
 
+        addArchiveDiffs(project, resourceDiffs);
+
         DiffReport report = new DiffReport();
         report.setSourceDiffs(sourceDiffs);
         report.setResourceDiffs(resourceDiffs);
         report.setCompiledArtifacts(compiledArtifactRepository.findCommittedPaths(project.getId()));
         return report;
+    }
+
+    /**
+     * 将已确认的整包替换作为资源差异显示，归档以摘要表示。
+     *
+     * @param project 当前项目
+     * @param resourceDiffs 输出资源差异列表
+     * @throws IOException 工作区子包无法读取时抛出
+     */
+    private void addArchiveDiffs(ProjectRecord project, List<FileDiff> resourceDiffs) throws IOException {
+        var replacements = fileChangeRepository.archiveReplacements(project.getId());
+        for (String path : new TreeSet<>(replacements.keySet())) {
+            var replacement = replacements.get(path);
+            Path current = resolveCurrentPath(project, path);
+            String hash = Files.isRegularFile(current) ? NestedArchiveReplacementService.archiveHash(current) : null;
+            if (replacement.originalHash().equals(hash)) {
+                continue;
+            }
+            FileDiff diff = new FileDiff();
+            diff.setPath(path);
+            diff.setCategory(CATEGORY_RESOURCE);
+            diff.setStatus(hash == null ? STATUS_DELETED : STATUS_MODIFIED);
+            diff.setOriginalHash(replacement.originalHash());
+            diff.setCurrentHash(hash);
+            diff.setOriginalContent("SHA-256 " + replacement.originalHash());
+            diff.setCurrentContent(hash == null ? null : "SHA-256 " + hash);
+            resourceDiffs.add(diff);
+        }
     }
 
     /**
@@ -143,22 +175,29 @@ public class DiffService {
      * @throws IOException 文件读取失败时抛出
      */
     private FileDiff compareFile(ProjectRecord project, String path) throws IOException {
-        Path baselinePath = workspaceService.resolveBaseline(project, path);
-        Path currentPath = resolveCurrentPath(project, path);
-        boolean baselineExists = Files.isRegularFile(baselinePath);
-        boolean currentExists = Files.isRegularFile(currentPath);
-        String encoding = fileChangeRepository.findEncoding(project.getId(), path)
+        String encoding = path.endsWith("." + JarPatchConstants.JAVA_EXTENSION) ? JarPatchConstants.UTF_8
+                : fileChangeRepository.findEncoding(project.getId(), path)
                 .orElseGet(() -> projectSettingsService.defaultEncoding(project.getId()));
-        FileContentView baseline = baselineExists ? fileContentService.readPath(baselinePath, encoding) : null;
-        FileContentView current = currentExists ? fileContentService.readPath(currentPath, encoding) : null;
-        if (baseline != null && current != null && baseline.getContentHash().equals(current.getContentHash())) {
+        FileContentView baseline;
+        FileContentView current;
+        if (NestedXmlService.isEntryPath(path)) {
+            baseline = fileContentService.readNestedBaseline(project, path, encoding);
+            current = fileContentService.readNestedCurrent(project, path, encoding, false);
+        } else {
+            Path baselinePath = workspaceService.resolveBaseline(project, path);
+            Path currentPath = resolveCurrentPath(project, path);
+            baseline = Files.isRegularFile(baselinePath) ? fileContentService.readPath(baselinePath, encoding) : null;
+            current = Files.isRegularFile(currentPath) ? fileContentService.readPath(currentPath, encoding) : null;
+        }
+        if (baseline == null && current == null
+                || baseline != null && current != null && baseline.getContentHash().equals(current.getContentHash())) {
             return null;
         }
 
         FileDiff diff = new FileDiff();
         diff.setPath(path);
         diff.setCategory(path.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX) ? CATEGORY_SOURCE : CATEGORY_RESOURCE);
-        diff.setStatus(!baselineExists ? STATUS_ADDED : !currentExists ? STATUS_DELETED : STATUS_MODIFIED);
+        diff.setStatus(baseline == null ? STATUS_ADDED : current == null ? STATUS_DELETED : STATUS_MODIFIED);
         diff.setOriginalHash(baseline == null ? null : baseline.getContentHash());
         diff.setCurrentHash(current == null ? null : current.getContentHash());
         diff.setOriginalContent(baseline == null ? null : baseline.getContent());

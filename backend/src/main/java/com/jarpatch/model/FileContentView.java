@@ -16,6 +16,7 @@ public class FileContentView {
     private String encoding;
     private String lineEnding;
     private boolean changed;
+    private boolean readOnly;
 
     public String getContent() {
         return content;
@@ -55,5 +56,13 @@ public class FileContentView {
 
     public void setChanged(boolean changed) {
         this.changed = changed;
+    }
+
+    public boolean isReadOnly() {
+        return readOnly;
+    }
+
+    public void setReadOnly(boolean readOnly) {
+        this.readOnly = readOnly;
     }
 }

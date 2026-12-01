@@ -2,6 +2,9 @@ package com.jarpatch.controller;
 
 import com.jarpatch.common.ApiResponse;
 import com.jarpatch.common.JarPatchConstants;
+import com.jarpatch.service.SourceCompilationException;
+import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -30,6 +33,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     public ApiResponse<Void> handleIllegalArgument(IllegalArgumentException exception) {
         return ApiResponse.failed(exception.getMessage());
+    }
+
+    /** 在失败响应中附上可回到反编译源码的 javac 位置。 */
+    @ExceptionHandler(SourceCompilationException.class)
+    public ApiResponse<List<Map<String, Object>>> handleCompile(SourceCompilationException exception) {
+        return new ApiResponse<>(false, exception.getMessage(), exception.getDiagnostics());
     }
 
     /**

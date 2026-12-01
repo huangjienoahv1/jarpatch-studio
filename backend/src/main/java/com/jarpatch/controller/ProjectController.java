@@ -24,6 +24,9 @@ import com.jarpatch.service.ExportService;
 import com.jarpatch.service.DiffService;
 import com.jarpatch.service.FileContentService;
 import com.jarpatch.service.FileTreeService;
+import com.jarpatch.service.NestedArchiveReplacementService;
+import com.jarpatch.service.NestedArchiveReplacementService.Preview;
+import com.jarpatch.service.NestedArchiveReplacementService.Request;
 import com.jarpatch.service.PatchDirectoryService;
 import com.jarpatch.service.ProjectInspectionService;
 import com.jarpatch.service.ProjectService;
@@ -64,6 +67,7 @@ public class ProjectController {
     private final AnalysisService analysisService;
     private final CompileService compileService;
     private final PatchDirectoryService patchDirectoryService;
+    private final NestedArchiveReplacementService nestedArchives;
     private final ExportService exportService;
     private final SearchService searchService;
     private final ProjectInspectionService projectInspectionService;
@@ -81,6 +85,7 @@ public class ProjectController {
      * @param analysisService    分析服务
      * @param compileService     编译服务
      * @param patchDirectoryService 补丁目录预览与应用服务
+     * @param nestedArchives 子包替换服务
      * @param exportService      导出服务
      * @param searchService      搜索服务
      * @param projectInspectionService 导入前预解析服务
@@ -95,6 +100,7 @@ public class ProjectController {
                              AnalysisService analysisService,
                              CompileService compileService,
                              PatchDirectoryService patchDirectoryService,
+                             NestedArchiveReplacementService nestedArchives,
                              ExportService exportService,
                              SearchService searchService,
                              ProjectInspectionService projectInspectionService,
@@ -108,6 +114,7 @@ public class ProjectController {
         this.analysisService = analysisService;
         this.compileService = compileService;
         this.patchDirectoryService = patchDirectoryService;
+        this.nestedArchives = nestedArchives;
         this.exportService = exportService;
         this.searchService = searchService;
         this.projectInspectionService = projectInspectionService;
@@ -415,6 +422,34 @@ public class ProjectController {
         String taskId = request == null ? null : request.getTaskId();
         String signaturePolicy = request == null ? null : request.getSignaturePolicy();
         return ApiResponse.success(exportService.export(project, outputPath, taskId, signaturePolicy));
+    }
+
+    /**
+     * 预览整包替换，可指定目标或由本地文件名自动定位。
+     *
+     * @param projectId 当前项目 ID
+     * @param request 本地文件路径及可选的目标子包
+     * @return 文件详情与供确认使用的摘要
+     * @throws IOException 读取归档失败时抛出
+     */
+    @PostMapping("/{projectId}/nested-archive/preview")
+    public ApiResponse<Preview> previewNestedArchive(@PathVariable("projectId") String projectId,
+                                                      @RequestBody Request request) throws IOException {
+        return ApiResponse.success(nestedArchives.preview(requireProject(projectId), request));
+    }
+
+    /**
+     * 校验已确认的摘要并将新包写入当前项目。
+     *
+     * @param projectId 当前项目 ID
+     * @param request 替换预览确认的来源、目标及摘要
+     * @return 是否实际执行替换
+     * @throws IOException 归档读写或回滚失败时抛出
+     */
+    @PostMapping("/{projectId}/nested-archive/replace")
+    public ApiResponse<Boolean> replaceNestedArchive(@PathVariable("projectId") String projectId,
+                                                      @RequestBody Request request) throws IOException {
+        return ApiResponse.success(nestedArchives.replace(requireProject(projectId), request));
     }
 
     /**

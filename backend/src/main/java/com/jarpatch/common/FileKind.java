@@ -13,6 +13,8 @@ public enum FileKind {
 
     JAVA("JAVA", "Java 源码", true),
     RESOURCE("RESOURCE", "文本资源", true),
+    NESTED_XML("NESTED_XML", "子包 XML", true),
+    NESTED_ARCHIVE("NESTED_ARCHIVE", "子包", false),
     SIGNATURE("SIGNATURE", "签名文件", false),
     BINARY("BINARY", "二进制文件", false),
     DIRECTORY("DIRECTORY", "目录", false);

@@ -222,6 +222,13 @@ public class ExportService {
             if (!diffReport.getSourceDiffs().isEmpty() && compiledArtifactRepository.findPaths(project.getId()).isEmpty()) {
                 throw new IllegalStateException(JarPatchConstants.MESSAGE_SOURCE_NOT_COMPILED);
             }
+            var savedSources = fileChangeRepository.javaHashes(project.getId());
+            var javaDiffs = diffReport.getSourceDiffs().stream()
+                    .filter(diff -> diff.getPath().endsWith("." + JarPatchConstants.JAVA_EXTENSION)).toList();
+            if (savedSources.size() != javaDiffs.size() || javaDiffs.stream().anyMatch(diff ->
+                    diff.getCurrentHash() == null || !diff.getCurrentHash().equals(savedSources.get(diff.getPath())))) {
+                throw new IllegalStateException("源码与保存记录不一致，请重新打开相关文件、保存修改并编译");
+            }
             boolean signed = !signatureService.findSignatureFiles(project).isEmpty();
             if (signed && modified && policy == SignaturePolicy.PRESERVE_ONLY_UNMODIFIED) {
                 throw new IllegalArgumentException(JarPatchConstants.MESSAGE_SIGNED_ARCHIVE_MODIFIED);

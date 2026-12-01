@@ -290,12 +290,13 @@ async function stopBackendGracefully() {
   }
 }
 
-ipcMain.handle('dialog:openArchive', async () => {
+ipcMain.handle('dialog:openArchive', async (_, jarOnly) => {
+  const selectReplacement = jarOnly === true;
   const result = await dialog.showOpenDialog({
-    title: '选择 Jar 或 War 文件',
+    title: selectReplacement ? '选择用于替换的 JAR' : '选择 Jar 或 War 文件',
     properties: ['openFile'],
     filters: [
-      { name: 'Java Archive', extensions: ['jar', 'war'] }
+      { name: 'Java Archive', extensions: selectReplacement ? ['jar'] : ['jar', 'war'] }
     ]
   });
   if (result.canceled || result.filePaths.length === 0) {

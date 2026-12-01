@@ -15,6 +15,7 @@ import org.springframework.asm.ClassReader;
 import org.springframework.asm.ClassVisitor;
 import org.springframework.asm.Opcodes;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -73,6 +74,8 @@ public class CompileService {
     private static final int PROGRESS_COMPILE_TARGETS = 30;
     private static final int PROGRESS_PREPARE_COMMIT = 75;
 
+    private final SourceArtifactService sourceArtifacts;
+    private final TransactionTemplate transaction;
     private final WorkspaceService workspaceService;
     private final FileChangeRepository fileChangeRepository;
     private final TaskService taskService;
@@ -98,6 +101,8 @@ public class CompileService {
      * @param compileProcessRunner javac 子进程执行器
      * @param decompiledSourceRecovery 反编译源码副本修复服务
      * @param compileArtifactCommitter 编译产物提交与恢复服务
+     * @param sourceArtifacts 规划本次要写回或清理的 class
+     * @param transaction 产物记录与任务成功状态的提交事务
      * @param projectOperationLockService 项目级长操作互斥锁服务
      */
     public CompileService(WorkspaceService workspaceService,
@@ -110,7 +115,10 @@ public class CompileService {
                           CompileProcessRunner compileProcessRunner,
                           DecompiledSourceRecovery decompiledSourceRecovery,
                           CompileArtifactCommitter compileArtifactCommitter,
-                          ProjectOperationLockService projectOperationLockService) {
+                          ProjectOperationLockService projectOperationLockService,
+                          SourceArtifactService sourceArtifacts, TransactionTemplate transaction) {
+        this.sourceArtifacts = sourceArtifacts;
+        this.transaction = transaction;
         this.workspaceService = workspaceService;
         this.fileChangeRepository = fileChangeRepository;
         this.taskService = taskService;
@@ -177,8 +185,7 @@ public class CompileService {
         Path compileRunDir = null;
         CompileArtifactCommitter.CompileCommit compileCommit = null;
         boolean completed = false;
-        boolean artifactRecordsUpdated = false;
-        List<String> previousArtifacts = compiledArtifactRepository.findPaths(project.getId());
+        boolean keepBackup = false;
         try {
             List<String> javaPaths = fileChangeRepository.findJavaPaths(project.getId());
             if (javaPaths.isEmpty()) {
@@ -231,20 +238,24 @@ public class CompileService {
 
             taskService.running(task, PROGRESS_PREPARE_COMMIT, MESSAGE_COMPILE_PREPARE_COMMIT);
             taskService.ensureNotCancelled(task.getId());
+            var plan = sourceArtifacts.plan(project, pathsByTarget, compiledOutputs, compileRunDir, false);
             compileCommit = compileArtifactCommitter.prepare(
-                    project, compiledOutputs, compileRunDir.resolve(BACKUP_DIR));
+                    project, compiledOutputs, plan.removed(), compileRunDir.resolve(BACKUP_DIR));
 
             // 实际写回只发生在全部 javac 成功之后；提交异常或任务取消由 finally 恢复备份。
-            compileArtifactCommitter.apply(project, compiledOutputs, () -> taskService.isCancelled(task.getId()));
+            compileArtifactCommitter.apply(project, compiledOutputs, plan.removed(), () -> taskService.isCancelled(task.getId()));
             List<String> compiledArtifacts = collectArtifactPaths(project, compiledOutputs);
-            compiledArtifactRepository.replaceProjectArtifacts(project.getId(), compiledArtifacts, clockService.now());
-            artifactRecordsUpdated = true;
 
             OperationResult result = new OperationResult();
             result.setTaskId(task.getId());
             result.setChangedFiles(javaPaths);
             result.setMessage(processOutput.isEmpty() ? MESSAGE_COMPILE_COMPLETE : processOutput.toString());
-            taskService.success(task, MESSAGE_COMPILE_SUCCESS);
+            transaction.executeWithoutResult(status -> {
+                taskService.ensureNotCancelled(task.getId());
+                compiledArtifactRepository.updateSourceArtifacts(project.getId(), javaPaths, plan.changes());
+                compiledArtifactRepository.replaceProjectArtifacts(project.getId(), compiledArtifacts, clockService.now());
+                taskService.success(task, MESSAGE_COMPILE_SUCCESS);
+            });
             completed = true;
             return result;
         } catch (IllegalStateException exception) {
@@ -260,12 +271,14 @@ public class CompileService {
             throw exception;
         } finally {
             if (!completed && compileCommit != null) {
-                compileArtifactCommitter.restore(compileCommit);
+                try {
+                    compileArtifactCommitter.restore(compileCommit);
+                } catch (IOException rollback) {
+                    keepBackup = true;
+                    throw new IOException("编译回滚失败，备份保留在 " + compileRunDir, rollback);
+                }
             }
-            if (!completed && artifactRecordsUpdated) {
-                compiledArtifactRepository.replaceProjectArtifacts(project.getId(), previousArtifacts, clockService.now());
-            }
-            if (compileRunDir != null) {
+            if (compileRunDir != null && !keepBackup) {
                 compileArtifactCommitter.deleteTree(compileRunDir);
             }
         }
@@ -351,11 +364,13 @@ public class CompileService {
                             () -> taskService.ensureNotCancelled(task.getId())));
                 }
             } catch (IOException exception) {
-                throw new IllegalStateException(original.getMessage() + MESSAGE_RECOVERY_FAILED
-                        + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + exception.getMessage(), exception);
+                var failure = SourceCompilationException.from(original, original.getMessage() + MESSAGE_RECOVERY_FAILED
+                        + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + exception.getMessage(), project, workspaceService, sources);
+                failure.addSuppressed(exception);
+                throw failure;
             }
             if (recovered.isEmpty()) {
-                throw original;
+                throw SourceCompilationException.from(original, original.getMessage(), project, workspaceService, sources);
             }
 
             List<Path> retrySources = new ArrayList<>();
@@ -380,8 +395,11 @@ public class CompileService {
                 return new CompiledTarget(retryOutput,
                         recoveryMessage + compileProcessRunner.run(retryCommand, workDir, cancelled));
             } catch (CompilationFailedException retry) {
-                throw new IllegalStateException(original.getMessage() + MESSAGE_RECOVERY_FAILED
-                        + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + retry.getMessage(), retry);
+                Map<String, Path> retryInputs = new LinkedHashMap<>();
+                sources.forEach((name, source) -> retryInputs.put(name,
+                        recovered.containsKey(source) ? recovered.get(source).path() : source));
+                throw SourceCompilationException.from(retry, original.getMessage() + MESSAGE_RECOVERY_FAILED
+                        + JarPatchConstants.MESSAGE_DETAIL_SEPARATOR + retry.getMessage(), project, workspaceService, retryInputs);
             }
         }
     }
@@ -439,28 +457,64 @@ public class CompileService {
 
     /** 查阅 javac 写入的 SourceFile，定位内部类和同文件声明的其他类。 */
     private Path findJointOutputOwner(Path file, String name, Map<String, Path> outputByClass) throws IOException {
-        ClassReader reader = new ClassReader(Files.readAllBytes(file));
+        return outputByClass.get(sourceClassEntry(name, Files.readAllBytes(file)));
+    }
+
+    /** 根据 class 内部名称和 SourceFile 确认同文件生成的内部类与次级类。 */
+    static String sourceClassEntry(String name, byte[] bytes) {
+        ClassReader reader = new ClassReader(bytes);
         if (!name.equals(reader.getClassName() + CLASS_SUFFIX)) {
             return null;
         }
-        SourceNameVisitor source = new SourceNameVisitor();
+        SourceNameVisitor source = new SourceNameVisitor(reader.getClassName());
         reader.accept(source, ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES);
         if (source.fileName == null || !source.fileName.endsWith("." + JarPatchConstants.JAVA_EXTENSION)) {
-            return null;
+            return source.enclosingClassEntry();
         }
         int sourceSuffix = source.fileName.lastIndexOf('.');
         String location = name.substring(0, name.lastIndexOf('/') + 1)
                 + source.fileName.substring(0, sourceSuffix) + CLASS_SUFFIX;
-        return outputByClass.get(location);
+        return location;
     }
 
     /** 记录字节码标准属性中的源文件名。 */
     private static final class SourceNameVisitor extends ClassVisitor {
         private String fileName;
 
-        /** 只访问 class 的基本元数据。 */
-        private SourceNameVisitor() {
+        private final String className;
+        private final Map<String, String> enclosing = new LinkedHashMap<>();
+
+        /** 记录 class 内名，用于无 SourceFile 的旧包。 */
+        private SourceNameVisitor(String className) {
             super(Opcodes.ASM9);
+            this.className = className;
+        }
+
+        /** 成员内部类由 InnerClasses 属性给出声明类。 */
+        @Override
+        public void visitInnerClass(String name, String outerName, String innerName, int access) {
+            if (outerName != null) {
+                enclosing.put(name, outerName);
+            }
+        }
+
+        /** 局部或匿名类由 EnclosingMethod 属性给出声明类。 */
+        @Override
+        public void visitOuterClass(String owner, String name, String descriptor) {
+            enclosing.put(className, owner);
+        }
+
+        /** 仅沿真实属性链追溯源码归属，检测到环或没有声明类时不推断。 */
+        private String enclosingClassEntry() {
+            String owner = className;
+            Set<String> seen = new HashSet<>();
+            while (enclosing.containsKey(owner)) {
+                if (!seen.add(owner)) {
+                    return null;
+                }
+                owner = enclosing.get(owner);
+            }
+            return owner.equals(className) ? null : owner + CLASS_SUFFIX;
         }
 
         /** 读取 javac 记录的原源码基本文件名。 */
@@ -494,7 +548,7 @@ public class CompileService {
      * @param javaPath 修改源码路径
      * @return 编译目标标识
      */
-    private String resolveCompileTarget(String javaPath) {
+    static String resolveCompileTarget(String javaPath) {
         if (javaPath == null || !javaPath.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX)) {
             throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
         }
@@ -541,7 +595,7 @@ public class CompileService {
      * @param project 项目记录
      * @return 空字符串、BOOT-INF/classes/ 或 WEB-INF/classes/
      */
-    private String mainArchivePrefix(ProjectRecord project) {
+    static String mainArchivePrefix(ProjectRecord project) {
         if (PackageType.SPRING_BOOT_JAR.getCode().equals(project.getPackageType())) {
             return JarPatchConstants.SPRING_BOOT_CLASSES_DIR + JarPatchConstants.ZIP_SEPARATOR;
         }

@@ -1,5 +1,7 @@
 package com.jarpatch.repository;
 
+import com.jarpatch.common.FileKind;
+import com.jarpatch.common.JarPatchConstants;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -112,6 +114,38 @@ public class FileChangeRepository {
     public List<String> findPaths(String projectId) {
         return jdbcTemplate.queryForList("SELECT relative_path FROM file_changes WHERE project_id = ? ORDER BY updated_at DESC",
                 String.class, projectId);
+    }
+
+    /** 子包在导入时的摘要和最近一次确认的整包替换摘要。 */
+    public record ArchiveReplacement(String originalHash, String approvedHash) { }
+
+    /**
+     * 查询经过整包替换确认的子包，以工作区路径为键。
+     *
+     * @param projectId 项目 ID
+     * @return 原始和已确认的子包摘要
+     */
+    public Map<String, ArchiveReplacement> archiveReplacements(String projectId) {
+        Map<String, ArchiveReplacement> result = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+                SELECT relative_path, original_hash, current_hash FROM file_changes
+                WHERE project_id = ? AND file_kind = ?
+                """, rs -> {
+            result.put(rs.getString("relative_path"),
+                    new ArchiveReplacement(rs.getString("original_hash"), rs.getString("current_hash")));
+        }, projectId, FileKind.NESTED_ARCHIVE.getCode());
+        return result;
+    }
+
+    /** 导出时核对参与编译的已保存源码版本，识别绕过编辑器的磁盘修改。 */
+    public Map<String, String> javaHashes(String projectId) {
+        Map<String, String> hashes = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+                SELECT relative_path, current_hash FROM file_changes
+                WHERE project_id = ? AND file_kind = ? AND relative_path LIKE ?
+                """, rs -> { hashes.put(rs.getString(1), rs.getString(2)); },
+                projectId, FileKind.JAVA.getCode(), JarPatchConstants.TREE_SOURCE_PREFIX + "%");
+        return hashes;
     }
 
     /**
