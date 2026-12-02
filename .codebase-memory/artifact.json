@@ -1,12 +1,12 @@
 {
     "schema_version": 2,
-    "commit": "d195db1e0a0963c6f0435eb437e67ce66226a9c4",
-    "indexed_at": "2026-12-02T09:26:34Z",
+    "commit": "e5b15834523156e5b395ebf3c30d77a72f71ff9b",
+    "indexed_at": "2026-12-02T14:30:51Z",
     "project": "C-code-mynew-jarpatch-studio",
-    "nodes": 4804,
-    "edges": 16582,
+    "nodes": 4819,
+    "edges": 16673,
     "original_size": 19660800,
-    "compressed_size": 3477522,
+    "compressed_size": 3484414,
     "compression_level": 3,
     "reconcile_basis": "git-clean-head"
 }
