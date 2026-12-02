@@ -2630,6 +2630,34 @@ body[data-theme="light"] .unicode-preview-decoded-active {
   overflow: hidden;
 }
 
+.patch-status-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  color: var(--text-secondary);
+}
+
+.patch-status-rows {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.patch-file-link {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-dark);
+  font: inherit;
+  text-decoration: underline;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
 .diff-artifacts pre {
   max-height: 320px;
   overflow: auto;

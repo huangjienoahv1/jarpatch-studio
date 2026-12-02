@@ -211,6 +211,8 @@ const DELETE_ICON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="n
 const STORAGE_KEY_COMPACT_FOLDERS = 'jarpatch.compactFolders';
 const MAX_OPEN_EDITOR_TABS = 12;
 const MAX_RECENTLY_CLOSED_TABS = 20;
+const TAB_CLOSE_SAVE = 'save';
+const TAB_CLOSE_DISCARD = 'discard';
 const TAB_CLOSE_ICON_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 const MESSAGE_PATH_COPIED = '文件路径已复制';
 const MESSAGE_PATH_COPY_FAILED = '复制文件路径失败';
@@ -514,6 +516,8 @@ const elements = {
   searchBtn: document.getElementById('searchBtn'),
   searchResults: document.getElementById('searchResults'),
   editorTabs: document.getElementById('editorTabs'),
+  draftTabsBtn: document.getElementById('draftTabsBtn'),
+  closeOtherSavedTabsBtn: document.getElementById('closeOtherSavedTabsBtn'),
   activeFileDirtyDot: document.getElementById('activeFileDirtyDot'),
   editorBreadcrumb: document.getElementById('editorBreadcrumb'),
   activeFileName: document.getElementById('activeFileName'),
@@ -707,6 +711,7 @@ function releaseInactiveTabs() {
  * 重绘编辑器顶部多文件标签栏。
  */
 function renderEditorTabs() {
+  updateTabMenuActions();
   document.getElementById('recentTabsBtn').disabled = !state.closedTabs.length ||
     Boolean(state.taskStarting || state.currentTask || state.savingTabsForCompile);
   const draftCount = state.openTabs.filter(tabIsDirty).length;
@@ -752,7 +757,7 @@ function renderEditorTabs() {
     closeBtn.type = 'button';
     closeBtn.className = 'editor-tab-close';
     closeBtn.setAttribute('aria-label', `关闭 ${fileName}`);
-    closeBtn.title = '关闭标签';
+    closeBtn.title = '关闭标签（Ctrl+W / ⌘W）';
     closeBtn.tabIndex = active ? 0 : -1;
     closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
     closeBtn.addEventListener('click', (event) => {
@@ -760,6 +765,14 @@ function renderEditorTabs() {
       void closeEditorTab(tab.path);
     });
     tabBtn.appendChild(closeBtn);
+    tabBtn.addEventListener('mousedown', event => {
+      if (event.button === 1) event.preventDefault();
+    });
+    tabBtn.addEventListener('auxclick', event => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      void closeEditorTab(tab.path);
+    });
 
     tabBtn.addEventListener('click', () => {
       if (tab.path !== state.currentFilePath) {
@@ -790,29 +803,99 @@ function renderEditorTabs() {
   elements.editorTabs.replaceChildren(fragment);
 }
 
+function rememberClosedTab(tab) {
+  state.closedTabs.unshift({
+    path: tab.path, kind: tab.kind, encoding: tab.encoding,
+    viewState: tab.path === state.currentFilePath ? elements.editor.saveViewState() : tab.viewState
+  });
+  if (state.closedTabs.length > MAX_RECENTLY_CLOSED_TABS) state.closedTabs.pop();
+}
+
+function otherSavedTabs() {
+  if (!state.currentFilePath) return [];
+  return state.openTabs.filter(tab => tab.path !== state.currentFilePath && !tabIsDirty(tab) &&
+    !tab.closing && tab !== state.formattingTab && !editorSession?.pending.has(tab.path));
+}
+
+function updateTabMenuActions() {
+  const { draftTabsBtn, closeOtherSavedTabsBtn } = elements;
+  if (!draftTabsBtn.closest('details').open) return;
+  const blocked = Boolean(state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise);
+  document.getElementById('lastEditBtn').disabled = blocked || !lastEditLocation;
+  const drafts = state.openTabs.filter(tabIsDirty).length;
+  draftTabsBtn.querySelector('span').textContent = drafts ? '（' + drafts + '）' : '';
+  draftTabsBtn.disabled = blocked || !drafts;
+
+  const count = otherSavedTabs().length;
+  closeOtherSavedTabsBtn.querySelector('span').textContent = count ? '（' + count + '）' : '';
+  closeOtherSavedTabsBtn.disabled = blocked || !count;
+}
+
+function closeOtherSavedTabs() {
+  if (workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise) return;
+  const closing = new Set(otherSavedTabs());
+  if (!closing.size) return;
+  state.openTabs = state.openTabs.filter(tab => !closing.has(tab));
+  for (const tab of closing) {
+    rememberClosedTab(tab);
+    tab.model.dispose();
+  }
+  writeEditorSession();
+  renderEditorTabs();
+  (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
+  notify('已关闭 ' + closing.size + ' 个已保存标签', NOTICE_TYPE_INFO);
+}
+
+async function confirmTabClose(tab) {
+  if (!tabIsDirty(tab)) return true;
+  const model = tab.model;
+  const version = model.getVersionId();
+  const dialogs = window.jarPatchDialogs;
+  const choice = await dialogs.confirm({
+    title: '关闭前保存修改？',
+    details: [{ label: '文件', value: tab.path }],
+    tone: dialogs.TONE_WARN,
+    actions: [
+      { value: false, label: '取消', variant: dialogs.VARIANT_SECONDARY },
+      { value: TAB_CLOSE_DISCARD, label: '放弃修改', variant: dialogs.VARIANT_DANGER },
+      { value: TAB_CLOSE_SAVE, label: '保存并关闭', variant: dialogs.VARIANT_PRIMARY, autofocus: true }
+    ]
+  });
+  if (!state.openTabs.includes(tab) || tab.model !== model || state.currentSavePromise ||
+      state.taskStarting || state.currentTask || state.savingTabsForCompile) return false;
+  if (choice === TAB_CLOSE_DISCARD) {
+    if (model.getVersionId() === version) return true;
+    notify('确认期间文件已有新修改，标签已保留', NOTICE_TYPE_INFO);
+    return false;
+  }
+  if (choice !== TAB_CLOSE_SAVE || !await saveTab(tab, true)) return false;
+  if (!state.openTabs.includes(tab) || tab.model !== model) return false;
+  if (tabIsDirty(tab)) {
+    notify('保存期间文件已有新修改，标签已保留', NOTICE_TYPE_INFO);
+    return false;
+  }
+  return true;
+}
+
 /**
  * 关闭指定文件标签；如果关闭的是当前激活文件，先确认未保存改动再切换到相邻标签或恢复空态。
  *
  * @param {string} targetPath 待关闭文件路径
  */
 async function closeEditorTab(targetPath) {
-  const index = state.openTabs.findIndex((tab) => tab.path === targetPath);
-  if (index < 0) {
-    return;
-  }
-  const tab = state.openTabs[index];
+  const tab = state.openTabs.find(item => item.path === targetPath);
+  if (!tab || tab.closing || workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.savingTabsForCompile) return;
   const focusInTabs = elements.editorTabs.contains(document.activeElement);
-  if (state.currentSavePromise && !(await state.currentSavePromise)) return;
-  if (!(await confirmDiscardUnsavedChanges([tab])) || !state.openTabs.includes(tab)) {
-    return;
+  tab.closing = true;
+  try {
+    if (state.currentSavePromise && !(await state.currentSavePromise)) return;
+    if (!state.openTabs.includes(tab) || !await confirmTabClose(tab)) return;
+  } finally {
+    tab.closing = false;
   }
-  if (state.taskStarting || state.currentTask || state.savingTabsForCompile) return;
+  if (!state.openTabs.includes(tab) || state.currentSavePromise || state.taskStarting || state.currentTask || state.savingTabsForCompile) return;
   const closingActive = tab.path === state.currentFilePath;
-  state.closedTabs.unshift({
-    path: tab.path, kind: tab.kind, encoding: tab.encoding,
-    viewState: closingActive ? elements.editor.saveViewState() : tab.viewState
-  });
-  if (state.closedTabs.length > MAX_RECENTLY_CLOSED_TABS) state.closedTabs.pop();
+  rememberClosedTab(tab);
   const closingIndex = state.openTabs.indexOf(tab);
   state.openTabs.splice(closingIndex, 1);
   writeEditorSession();
@@ -1516,6 +1599,7 @@ function restoreWorkspaceControls() {
   elements.analysisCloseBtn.disabled = false;
   document.getElementById('openFilePickerBtn').disabled = !state.currentProject;
   document.getElementById('recentTabsBtn').disabled = !state.closedTabs.length || state.savingTabsForCompile;
+  updateTabMenuActions();
   elements.compactFoldersBtn.disabled = !state.currentProject;
   elements.collapseTreeBtn.disabled = !state.currentProject;
   elements.searchInput.disabled = !state.currentProject;
@@ -1568,7 +1652,7 @@ function lockWorkspaceControls() {
   elements.fileEncodingSelect.disabled = true;
   elements.unicodePreviewBtn.disabled = true;
   elements.editor.disabled = true;
-  for (const id of ['openFilePickerBtn', 'recentTabsBtn', 'fileBaselineBtn', 'referencesBtn', 'implementationsBtn', 'methodOutlineBtn', 'saveAllBtn', 'formatDocumentBtn']) {
+  for (const id of ['openFilePickerBtn', 'recentTabsBtn', 'lastEditBtn', 'draftTabsBtn', 'closeOtherSavedTabsBtn', 'fileBaselineBtn', 'referencesBtn', 'implementationsBtn', 'methodOutlineBtn', 'saveAllBtn', 'formatDocumentBtn']) {
     document.getElementById(id).disabled = true;
   }
   elements.quickFixBtn.disabled = true;
@@ -3282,24 +3366,28 @@ async function saveCurrentFile() {
 }
 
 /** 串行保存该标签的快照，响应只推进提交时刻的版本，期间新输入仍是草稿。 */
-async function saveTab(tab) {
-  const saving = writeTabSnapshot(tab);
+async function saveTab(tab, revealConflict = false) {
+  const saving = writeTabSnapshot(tab, revealConflict);
   state.currentSavePromise = saving;
+  updateTabMenuActions();
   try {
     return await saving;
   } finally {
-    if (state.currentSavePromise === saving) state.currentSavePromise = null;
+    if (state.currentSavePromise === saving) {
+      state.currentSavePromise = null;
+      updateTabMenuActions();
+    }
   }
 }
 
 const HTTP_FILE_VERSION_CONFLICT = 409;
 
-async function resolveSaveConflict(tab, projectId) {
+async function resolveSaveConflict(tab, projectId, revealConflict) {
   const session = state.projectSessionId;
   const isOpen = () => session === state.projectSessionId && state.openTabs.includes(tab);
   if (!isOpen()) return;
   if (activeTab() !== tab) {
-    if (!state.savingTabsForCompile || !await openFile(tab)) {
+    if (!(state.savingTabsForCompile || revealConflict) || workspaceOverlayOpen() || !await openFile(tab)) {
       notify('磁盘版本已变化，请返回该标签保存以对比：' + tab.path, NOTICE_TYPE_INFO);
       return;
     }
@@ -3328,10 +3416,15 @@ async function resolveSaveConflict(tab, projectId) {
     return;
   }
   const cursorPosition = elements.editor.getCursorPosition();
-  if (draft !== latest.content && !elements.editor.replaceContentUndoable(latest.content, { cursorPosition })) return;
-  Object.assign(tab, { hash: latest.contentHash, savedVersion: model.getAlternativeVersionId(),
-    encoding: latest.encoding, readOnly: Boolean(latest.readOnly) });
-  if (choice === 'draft' && draft !== latest.content) elements.editor.replaceContentUndoable(draft, { cursorPosition });
+  tab.applyingDiskVersion = true;
+  try {
+    if (draft !== latest.content && !elements.editor.replaceContentUndoable(latest.content, { cursorPosition })) return;
+    Object.assign(tab, { hash: latest.contentHash, savedVersion: model.getAlternativeVersionId(),
+      encoding: latest.encoding, readOnly: Boolean(latest.readOnly) });
+    if (choice === 'draft' && draft !== latest.content) elements.editor.replaceContentUndoable(draft, { cursorPosition });
+  } finally {
+    tab.applyingDiskVersion = false;
+  }
   elements.editor.setReadOnly(tab.readOnly);
   elements.saveBtn.disabled = tab.readOnly;
   elements.fileEncodingSelect.value = tab.encoding;
@@ -3341,7 +3434,8 @@ async function resolveSaveConflict(tab, projectId) {
   notify(choice === 'disk' ? '已载入磁盘版本' : '已核对磁盘版本，可继续编辑并手动保存', NOTICE_TYPE_INFO);
 }
 
-async function writeTabSnapshot(tab) {
+async function writeTabSnapshot(tab, revealConflict) {
+  const documentId = state.documentSessionId;
   const projectId = state.currentProject.id;
   const model = tab.model;
   const version = model.getAlternativeVersionId();
@@ -3365,7 +3459,7 @@ async function writeTabSnapshot(tab) {
   } catch (error) {
     if (error.httpStatus === HTTP_FILE_VERSION_CONFLICT && state.openTabs.includes(tab) && model === tab.model) {
       try {
-        await resolveSaveConflict(tab, projectId);
+        await resolveSaveConflict(tab, projectId, revealConflict && documentId === state.documentSessionId);
       } catch (readError) {
         notify('读取或对比磁盘版本失败，草稿已保留：' + readError.message, NOTICE_TYPE_ERROR);
       }
@@ -4038,6 +4132,7 @@ function forgetReplacedArchiveTabs(treePath) {
   const xmlPrefix = NESTED_XML_PATH_PREFIX + encodedArchive + NESTED_XML_SEPARATOR;
   const sourcePrefix = `sources/nested-jars/${archive}/`;
   const belongsToArchive = tab => tab.path.startsWith(xmlPrefix) || tab.path.startsWith(sourcePrefix);
+  if (lastEditLocation && belongsToArchive(lastEditLocation)) lastEditLocation = null;
   const staleTabs = state.openTabs.filter(belongsToArchive);
   state.closedTabs = state.closedTabs.filter(tab => !belongsToArchive(tab));
   const current = activeTab();
@@ -4166,6 +4261,30 @@ function renderPatchDirectoryPreview(preview) {
   }
 }
 
+function patchFileStatus(diff, hasDraft) {
+  if (hasDraft) return { label: '未保存', pending: true };
+  if (diff.status === 'DELETED') return { label: '工作区文件已删除', pending: false };
+  if (!diff.path.startsWith('sources/') || !isJavaSourceFile(diff.path)) {
+    return { label: '已保存，可直接导出', pending: false };
+  }
+  const entries = diff.compiledEntries || [];
+  if (entries.some(entry => !entry.sourceHash)) return { label: '编译版本待确认，请重新编译', pending: true };
+  if (!entries.length || entries.some(entry => entry.sourceHash !== diff.currentHash)) {
+    return { label: '已保存待编译', pending: true };
+  }
+  return { label: '当前版本已编译', pending: false };
+}
+
+async function editPatchFile(path, session) {
+  if (!elements.diffDialog.open || state.projectSessionId !== session) return;
+  elements.diffDialog.close('edit');
+  const location = { path, kind: isJavaSourceFile(path) ? 'JAVA' : 'RESOURCE' };
+  if (await jumpToLocation(location) && state.projectSessionId === session && state.currentFilePath === path) {
+    if (state.unicodePreviewOpen) closeUnicodePreview();
+    elements.editor.focus();
+  }
+}
+
 /** 在既有差异报告中，将草稿、磁盘源码与该源码最近编译的 class 按完整路径关联。 */
 function renderPatchStatuses(fileDiffs) {
   const byPath = new Map(fileDiffs.map(diff => [diff.path, diff]));
@@ -4174,22 +4293,17 @@ function renderPatchStatuses(fileDiffs) {
     if (!byPath.has(path)) byPath.set(path, { path });
   }
   if (!byPath.size) return;
-  const section = document.createElement('section');
-  section.className = 'diff-artifacts';
-  const heading = document.createElement('strong');
-  heading.textContent = '逐文件补丁状态';
-  section.append(heading);
+  const session = state.projectSessionId;
+  const section = document.getElementById('patchStatusTemplate').content.firstElementChild.cloneNode(true);
+  const container = section.querySelector('.patch-status-rows');
+  const query = section.querySelector('[type="search"]');
+  const pendingOnly = section.querySelector('[type="checkbox"]');
+  const summary = section.querySelector('[role="status"]');
+  const rows = [];
   for (const diff of byPath.values()) {
     const entries = diff.compiledEntries || [];
-    const isSource = diff.path.startsWith('sources/') && isJavaSourceFile(diff.path);
-    let status;
-    if (drafts.has(diff.path)) status = '未保存';
-    else if (diff.status === 'DELETED') status = '工作区文件已删除';
-    else if (!isSource) status = '已保存，可直接导出';
-    else if (!entries.length) status = '已保存待编译';
-    else if (entries.some(entry => !entry.sourceHash)) status = '编译版本待确认，请重新编译';
-    else status = entries.every(entry => entry.sourceHash === diff.currentHash)
-      ? '当前版本已编译' : '已保存待编译';
+    const hasDraft = drafts.has(diff.path);
+    const status = patchFileStatus(diff, hasDraft);
     let target = state.currentProject.name;
     const nestedPrefix = 'sources/nested-jars/';
     const archiveEnd = diff.path.toLowerCase().indexOf('.jar/', nestedPrefix.length);
@@ -4198,9 +4312,19 @@ function renderPatchStatuses(fileDiffs) {
     } else if (diff.path.startsWith(NESTED_XML_PATH_PREFIX)) {
       target = diff.path.slice(NESTED_XML_PATH_PREFIX.length).split(NESTED_XML_SEPARATOR)[0].replace(/%21/g, '!').replace(/%25/g, '%');
     }
-    const row = document.createElement('p');
-    row.textContent = status + ' · ' + diff.path + ' → ' + target;
-    section.append(row);
+    const row = document.createElement('div');
+    const canOpen = hasDraft || (diff.status !== 'DELETED' && !isExtractedJarPath(diff.path));
+    const path = document.createElement(canOpen ? 'button' : 'span');
+    path.textContent = diff.path;
+    if (canOpen) {
+      path.type = 'button';
+      path.className = 'patch-file-link';
+      path.title = '在编辑器中打开 ' + diff.path;
+      path.addEventListener('click', () => void editPatchFile(diff.path, session));
+    }
+    row.append(status.label + ' · ', path, ' → ' + target);
+    container.append(row);
+    rows.push({ row, pending: status.pending, text: (diff.path + '\n' + target).toLowerCase() });
     if (entries.length) {
       const outputs = document.createElement('details');
       const title = document.createElement('summary');
@@ -4208,9 +4332,21 @@ function renderPatchStatuses(fileDiffs) {
       const paths = document.createElement('pre');
       paths.textContent = entries.map(entry => (entry.removed ? '已移除 · ' : '') + entry.path).join('\n');
       outputs.append(title, paths);
-      section.append(outputs);
+      row.append(outputs);
     }
   }
+  function applyFilter() {
+    const keyword = query.value.trim().toLowerCase().replaceAll('\\', '/');
+    let visible = 0;
+    for (const { row, pending, text } of rows) {
+      row.hidden = (pendingOnly.checked && !pending) || !text.includes(keyword);
+      if (!row.hidden) visible++;
+    }
+    summary.textContent = visible ? visible + ' / ' + rows.length + ' 个文件' : '没有符合条件的文件（共 ' + rows.length + ' 个）';
+  }
+  query.addEventListener('input', applyFilter);
+  pendingOnly.addEventListener('change', applyFilter);
+  applyFilter();
   elements.diffContent.append(section);
 }
 
@@ -4219,7 +4355,9 @@ function renderDiffReport(report) {
   const resourceDiffs = report.resourceDiffs || [];
   const artifacts = report.compiledArtifacts || [];
   const diffViews = new Map();
-  elements.diffDialogSummary.textContent = `源码 ${sourceDiffs.length} 项 · 资源 ${resourceDiffs.length} 项 · class ${artifacts.length} 项`;
+  const draftCount = state.openTabs.filter(tabIsDirty).length;
+  elements.diffDialogSummary.textContent = `已保存差异：源码 ${sourceDiffs.length} 项 · 资源 ${resourceDiffs.length} 项 · class ${artifacts.length} 项` +
+    (draftCount ? ' · 未保存草稿 ' + draftCount + ' 个' : '');
   elements.diffContent.replaceChildren();
 
   const fileDiffs = [...sourceDiffs, ...resourceDiffs];
@@ -4843,6 +4981,9 @@ elements.unicodePreviewPrevBtn.addEventListener('click', () => navigateUnicodePr
 elements.unicodePreviewNextBtn.addEventListener('click', () => navigateUnicodePreviewMatch(UNICODE_PREVIEW_STEP_NEXT));
 elements.unicodePreviewApplyBtn.addEventListener('click', applyUnicodeDecodeToEditor);
 elements.saveBtn.addEventListener('click', saveCurrentFile);
+elements.draftTabsBtn.addEventListener('click', pickDraftTab);
+elements.closeOtherSavedTabsBtn.addEventListener('click', closeOtherSavedTabs);
+elements.draftTabsBtn.closest('details').addEventListener('toggle', updateTabMenuActions);
 elements.quickFixBtn.addEventListener('click', showQuickFix);
 elements.organizeImportsBtn.addEventListener('click', organizeImports);
 elements.aiInlineBtn.addEventListener('click', triggerAiInlineCompletion);
@@ -5203,6 +5344,7 @@ elements.aiAssistantDialog.addEventListener('click', (event) => {
 });
 elements.editor.addEventListener('input', () => {
   const tab = activeTab();
+  rememberEditLocation(tab);
   if (tab && !state.staleCompilePaths.has(tab.path) && state.compileProblems.some(problem => problem.path === tab.path)) {
     state.staleCompilePaths.add(tab.path);
     elements.editor.setCompileMarkers(tab.model, []);
@@ -5220,9 +5362,8 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-    if (document.getElementById('editorPicker').open || document.getElementById('editorCompare').open) { event.preventDefault(); return; }
     event.preventDefault();
-    if (!elements.diffDialog.open && !elements.patchDirectoryDialog.open && !elements.helpDialog.open) {
+    if (!workspaceOverlayOpen()) {
       saveCurrentFile();
     }
   }

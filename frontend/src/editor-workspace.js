@@ -16,25 +16,58 @@ function workspaceOverlayOpen() {
   return elements.appShell.inert || Boolean(document.querySelector('dialog[open], .modal-backdrop.open'));
 }
 
+// 支持日志中的文件坐标，以及带模块名或内部类名的 Java 堆栈帧。
+function parseQuickOpenQuery(input) {
+  const frame = input.match(/^(?:at\s+)?(?:[^\s()]+\/)?([^/\s()]+)\.[^./\s()]+\(([^:/\\()]+\.java):(\d+)\)$/u);
+  if (frame) {
+    const className = frame[1];
+    const packagePath = className.slice(0, className.lastIndexOf('.') + 1).replaceAll('.', '/');
+    return { query: packagePath + frame[2], line: Number(frame[3]), column: 1, stackFrame: true };
+  }
+  const position = input.match(/^(.*?):(\d+)(?::(\d+))?$/);
+  if (!position) return { query: input };
+  return { query: position[1].trim(), line: Number(position[2]), column: Number(position[3] || 1) };
+}
+
 function filterPicker() {
-  const query = pickerQuery.value.trim().toLowerCase().replaceAll('\\', '/');
+  const input = pickerQuery.value.trim();
+  const files = pickerQuery.dataset.mode === 'files';
+  const target = files ? parseQuickOpenQuery(input) : { query: input };
+  const query = target.query.toLowerCase().replaceAll('\\', '/');
   const qualified = query.replaceAll('.', '/');
-  const matches = pickerRows.filter(row => {
-    const path = row.path.toLowerCase();
-    return path.includes(query) || path.includes(qualified) || Boolean(row.searchText?.toLowerCase().includes(query));
-  });
-  if (query && pickerQuery.dataset.mode === 'files') {
-    const rank = row => {
-      const name = row.path.slice(row.path.lastIndexOf('/') + 1).toLowerCase();
-      if (name === query || name === query + '.java') return 0;
-      return name.startsWith(query) ? 1 : 2;
-    };
-    matches.sort((a, b) => rank(a) - rank(b));
+  const hasPosition = target.line !== undefined;
+  let hint = pickerHint;
+  let matches;
+  if (hasPosition && ![target.line, target.column].every(value => Number.isSafeInteger(value) && value > 0)) {
+    matches = [];
+    hint = '行号和列号须为从 1 开始的整数';
+  } else if (hasPosition && !query) {
+    const tab = activeTab();
+    matches = tab ? [{ path: tab.path, kind: tab.kind }] : [];
+    hint = tab ? '' : '请先打开文件，或在行号前输入文件名';
+  } else {
+    matches = pickerRows.filter(row => {
+      if (target.stackFrame) return row.path === target.query || row.path.endsWith('/' + target.query);
+      const path = row.path.toLowerCase();
+      return path.includes(query) || path.includes(qualified) || Boolean(row.searchText?.toLowerCase().includes(query));
+    });
+    if (query && files && !target.stackFrame) {
+      const rank = row => {
+        const name = row.path.slice(row.path.lastIndexOf('/') + 1).toLowerCase();
+        if (name === query || name === query + '.java') return 0;
+        return name.startsWith(query) ? 1 : 2;
+      };
+      matches.sort((a, b) => rank(a) - rank(b));
+    }
   }
   visibleRows = matches.slice(0, PICKER_LIMIT);
+  if (hasPosition && visibleRows.length) {
+    visibleRows = visibleRows.map(row => ({ ...row, line: target.line, column: target.column }));
+    hint = ['第 ' + target.line + ' 行，第 ' + target.column + ' 列', hint].filter(Boolean).join(' · ');
+  }
   pickerList.replaceChildren(...visibleRows.map(row => new Option(row.label || row.path)));
   pickerList.selectedIndex = visibleRows.length ? 0 : -1;
-  pickerStatus.textContent = [matches.length + ' 项' + (matches.length > PICKER_LIMIT ? '，显示前 ' + PICKER_LIMIT + ' 项' : ''), pickerHint].filter(Boolean).join(' · ');
+  pickerStatus.textContent = [matches.length + ' 项' + (matches.length > PICKER_LIMIT ? '，显示前 ' + PICKER_LIMIT + ' 项' : ''), hint].filter(Boolean).join(' · ');
 }
 
 async function showLocationPicker(title, loadRows, onSelect = jumpToLocation) {
@@ -43,13 +76,13 @@ async function showLocationPicker(title, loadRows, onSelect = jumpToLocation) {
   openPickerRow = onSelect;
   const session = state.projectSessionId;
   pickerRows = [];
-  pickerHint = '';
+  pickerHint = '正在读取…';
   pickerQuery.dataset.mode = title === '快速打开' ? 'files' : 'locations';
   document.getElementById('editorPickerTitle').textContent = title;
-  pickerQuery.placeholder = title === '方法大纲' ? '输入方法名、参数类型或所属类' : '输入类名、文件名或路径';
+  if (pickerQuery.dataset.mode === 'files') pickerQuery.placeholder = '文件名、文件:行:列 或 Java 堆栈行';
+  else pickerQuery.placeholder = title === '方法大纲' ? '输入方法名、参数类型或所属类' : '输入类名、文件名或路径';
   pickerQuery.value = '';
   filterPicker();
-  pickerStatus.textContent = '正在读取…';
   picker.showModal();
   pickerQuery.focus();
   try {
@@ -59,7 +92,10 @@ async function showLocationPicker(title, loadRows, onSelect = jumpToLocation) {
     pickerHint = result.hint || (result.warnings || []).join('；');
     filterPicker();
   } catch (error) {
-    if (request === pickerRequest && picker.open) pickerStatus.textContent = error.message;
+    if (request === pickerRequest && picker.open && session === state.projectSessionId) {
+      pickerHint = error.message;
+      filterPicker();
+    }
   }
 }
 
@@ -169,6 +205,7 @@ for (const [id, title, method] of [
 const MAX_JUMP_HISTORY = 100;
 const backLocations = [];
 const forwardLocations = [];
+let lastEditLocation = null;
 
 function refreshJumpButtons() {
   document.getElementById('navBackBtn').disabled = !backLocations.length;
@@ -178,6 +215,7 @@ function refreshJumpButtons() {
 function resetJumpHistory() {
   backLocations.length = 0;
   forwardLocations.length = 0;
+  lastEditLocation = null;
   refreshJumpButtons();
 }
 
@@ -185,6 +223,30 @@ function currentLocation() {
   const tab = activeTab();
   const pos = elements.editor.getCursorPosition();
   return tab && pos ? { path: tab.path, kind: tab.kind, line: pos.lineNumber, column: pos.column } : null;
+}
+
+function rememberEditLocation(tab) {
+  if (!tab || tab.readOnly || tab.applyingDiskVersion || editorSession?.loading ||
+      tab.model !== elements.editor.model) return;
+  const location = currentLocation();
+  if (!location) return;
+  lastEditLocation = location;
+  // Monaco 先通知内容变更，再更新粘贴、换行或撤销后的主光标。
+  const documentId = state.documentSessionId;
+  queueMicrotask(() => {
+    if (lastEditLocation !== location || documentId !== state.documentSessionId || activeTab() !== tab) return;
+    const cursor = elements.editor.getCursorPosition();
+    if (cursor) {
+      location.line = cursor.lineNumber;
+      location.column = cursor.column;
+    }
+  });
+}
+
+async function returnToLastEdit() {
+  if (!lastEditLocation || workspaceOverlayOpen() || state.taskStarting || state.currentTask ||
+      state.savingTabsForCompile || state.currentSavePromise) return;
+  await jumpToLocation(lastEditLocation);
 }
 
 function sameLocation(a, b) {
@@ -200,7 +262,10 @@ function rememberLocation(stack, location) {
 async function displayLocation(location) {
   const session = state.projectSessionId;
   if (!await openFile(location) || session !== state.projectSessionId || state.currentFilePath !== location.path) return false;
-  if (location.line) elements.editor.focusLine(location.line, location.column || 1);
+  if (location.line) {
+    if (state.unicodePreviewOpen) closeUnicodePreview();
+    elements.editor.focusLine(location.line, location.column || 1);
+  }
   return true;
 }
 
@@ -252,6 +317,7 @@ async function formatCurrentDocument() {
     if (state.documentSessionId === session) notify('格式化失败：' + error.message, NOTICE_TYPE_ERROR);
   } finally {
     if (state.formattingTab === tab) state.formattingTab = null;
+    updateTabMenuActions();
     if (!state.currentTask && !state.taskStarting) updateEditorActionButtons();
   }
 }
@@ -265,13 +331,28 @@ function openMethodOutline() {
 
 document.getElementById('methodOutlineBtn').addEventListener('click', openMethodOutline);
 document.getElementById('saveAllBtn').addEventListener('click', () => saveAllFiles());
+document.getElementById('lastEditBtn').addEventListener('click', returnToLastEdit);
 document.getElementById('navBackBtn').addEventListener('click', () => traverseHistory(backLocations, forwardLocations));
 document.getElementById('navForwardBtn').addEventListener('click', () => traverseHistory(forwardLocations, backLocations));
 document.addEventListener('keydown', event => {
+  if (state.currentProject && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyW') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat && state.currentFilePath) void closeEditorTab(state.currentFilePath);
+    return;
+  }
   if (!state.currentProject || workspaceOverlayOpen() || state.currentTask || state.taskStarting) return;
   let action;
   if (!event.ctrlKey && !event.metaKey && event.shiftKey && event.altKey && event.code === 'KeyF') action = formatCurrentDocument;
   const mod = event.ctrlKey || event.metaKey;
+  if (mod && event.shiftKey && !event.altKey && event.key === 'Backspace' &&
+      (!event.target.closest?.('input, textarea, [contenteditable="true"]') || event.target.closest?.('.monaco-editor')) &&
+      !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat) void returnToLastEdit();
+    return;
+  }
   if (mod && event.altKey && !event.shiftKey && event.code === 'KeyS') action = saveAllFiles;
   if (mod && event.shiftKey && !event.altKey && event.code === 'KeyT' && state.closedTabs.length && !event.repeat) action = reopenClosedTab;
   if (mod && event.shiftKey && !event.altKey && event.code === 'KeyO') action = openMethodOutline;
@@ -434,6 +515,25 @@ function quickOpen() {
     }
     return index;
   });
+}
+
+async function pickDraftTab() {
+  if (state.savingTabsForCompile || state.currentSavePromise) return;
+  const session = state.projectSessionId;
+  await showLocationPicker('未保存的文件',
+    () => ({ files: state.openTabs.filter(tabIsDirty).map(({ path }) => ({ path })) }),
+    async row => {
+      if (session !== state.projectSessionId) return;
+      const tab = state.openTabs.find(item => item.path === row.path);
+      if (!tab || !tabIsDirty(tab)) {
+        notify('该文件已没有待编辑的草稿', NOTICE_TYPE_INFO);
+        return;
+      }
+      if (await openFile(tab) && activeTab() === tab) {
+        if (state.unicodePreviewOpen) closeUnicodePreview();
+        elements.editor.focus();
+      }
+    });
 }
 
 async function reopenClosedTab(path = state.closedTabs[0]?.path) {

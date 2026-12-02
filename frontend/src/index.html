@@ -648,8 +648,16 @@
             <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>。在 <code>extracted</code> 展开子包可打开其中的 XML。未签名子包的 XML 保存后可直接导出主包，已签名子包的 XML 仅可查看。点击工具栏「替换子包」并选择本地 JAR，程序会定位唯一同名的子包供确认。遇到文件名不同或多个同名子包时，可从文件树点击目标子包旁的「替换」。确认替换后再导出主包。</dd>
             <dt>文件树效率工具与搜索</dt>
             <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果按文件分组并高亮关键词。点击文件路径可折叠该组，点击行号或预览可打开对应位置。点 <code>×</code> 可清空搜索返回完整文件树。</dd>
+            <dt>从日志跳到源码</dt>
+            <dd>按 <kbd>Ctrl+P</kbd>（macOS 为 <kbd>⌘P</kbd>），输入 <code>OrderService.java:87</code> 或 <code>OrderService.java:87:12</code>，选择目标文件后回车。只输入 <code>:87</code> 可跳到当前文件的第 87 行。也可粘贴一行带源码行号的 Java 异常堆栈；如果同一源码存在于多个包，按列表中的归属路径选择。按 <kbd>Alt+←</kbd> 回到跳转前的位置。</dd>
             <dt>多文件标签栏与路径复制</dt>
             <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点；点击「全部保存并编译」可一起保存。编译失败时点击「编译问题」中的条目可定位到源码行。重名标签会显示归属包和必要的目录。焦点在标签上时，用左右方向键切换文件，Home / End 跳到首尾。需要找回手动关闭的文件时，在「查看 → 最近关闭的标签」按文件名或路径筛选，或按 Ctrl+Shift+T（macOS 为 ⌘⇧T）直接打开上一个。重新打开会读取磁盘内容并恢复上次的阅读位置。点击路径旁的定位按钮可在文件树中选中当前文件，旁边的复制按钮可复制相对路径。</dd>
+            <dt>返回上次编辑位置</dt>
+            <dd>查阅其他源码后，在「查看」中选择「返回上次编辑位置」，或按 <kbd>Ctrl+Shift+Backspace</kbd>（macOS 为 <kbd>⌘⇧⌫</kbd>）。即使标签已关闭，也会重新打开文件并定位到上次编辑时的行列。按 <kbd>Alt+←</kbd> 可回到跳转前的阅读位置。切换项目会清除这条记录。</dd>
+            <dt>整理打开的文件</dt>
+            <dd>在「查看」中选择「未保存的文件」，按文件名或路径筛选草稿，回车返回编辑。「关闭其他已保存标签」会显示可关闭的数量，并保留当前文件和所有草稿。关闭的文件可以从「最近关闭的标签」找回。</dd>
+            <dt>关闭文件</dt>
+            <dd>按 <kbd>Ctrl+W</kbd>（macOS 为 <kbd>⌘W</kbd>）关闭当前标签，或用鼠标中键点击要关闭的标签。有草稿时，可选择「保存并关闭」「放弃修改」或「取消」。保存冲突、写入失败或保存期间又有输入时，标签会保留，方便继续编辑。</dd>
             <dt>换行和字号</dt>
             <dd>在「查看」菜单调整字号，或按 <kbd>Alt+Z</kbd> 切换视觉换行。主编辑器和中文预览沿用同一组本机设置。</dd>
             <dt>编码切换与保存</dt>
@@ -696,6 +704,7 @@
           <h3 id="help-diff-export" tabindex="-1">差异确认与导出</h3>
           <p><strong>查看差异</strong>：点击顶部「差异」对比当前工作区与导入时的固定基线，按「源码」「资源」「class」三类汇总，支持「全部展开 / 全部折叠」及彩色状态标签。修改过 Java 文件时，请先完成编译并确认最新产物已出现在 class 清单中。</p>
           <ol>
+            <li>在「逐文件补丁状态」里输入文件或归档路径，或勾选「仅看待处理」查看未保存、待编译和编译版本待确认的文件。点击文件路径可回到编辑器；从导出确认页打开文件会退出本次导出。</li>
             <li>点击顶部「导出」，先在「导出前差异确认」中核对变更，确认无误后点击「继续导出」。</li>
             <li>如原包存在签名，在内置确认弹窗中选择签名处理策略。</li>
             <li>选择新包输出路径（保持原包的 <code>.jar</code> 或 <code>.war</code> 扩展名；禁止覆盖原包，也不可导出到工作区内部非 <code>exports</code> 目录）。</li>
@@ -821,6 +830,17 @@
       </form>
     </section>
   </dialog>
+  <template id="patchStatusTemplate">
+    <section class="diff-artifacts patch-status">
+      <strong>逐文件补丁状态</strong>
+      <div class="patch-status-filters">
+        <input type="search" class="modal-filter-input" placeholder="筛选文件或归档路径" aria-label="按文件或归档路径筛选补丁状态">
+        <label><input type="checkbox"> 仅看待处理</label>
+        <span role="status"></span>
+      </div>
+      <div class="patch-status-rows"></div>
+    </section>
+  </template>
   <dialog id="diffDialog" class="modal-backdrop diff-dialog" aria-labelledby="diffDialogTitle">
     <section class="modal-panel diff-panel">
       <header class="modal-header">
@@ -1494,6 +1514,9 @@
                   <div class="editor-menu-body">
                     <label><input id="wrapCode" type="checkbox"> 自动换行（Alt+Z）</label>
                     <label>代码字号 <select id="codeFontSize" aria-label="代码字号"></select></label>
+                <button id="lastEditBtn" class="editor-btn" type="button" disabled title="跳回本项目上次编辑的行列（Ctrl+Shift+Backspace / ⌘⇧⌫）" aria-keyshortcuts="Control+Shift+Backspace Meta+Shift+Backspace">返回上次编辑位置</button>
+                <button id="draftTabsBtn" class="editor-btn" type="button" disabled>未保存的文件<span></span>…</button>
+                <button id="closeOtherSavedTabsBtn" class="editor-btn" type="button" disabled title="保留当前标签和草稿，关闭的文件可从最近关闭列表找回">关闭其他已保存标签<span></span></button>
                 <button id="recentTabsBtn" class="editor-btn" type="button" disabled title="查看最近关闭的文件；Ctrl+Shift+T / ⌘⇧T 直接重新打开上一个">最近关闭的标签…</button>
                 <button id="fileBaselineBtn" class="editor-btn" type="button" disabled>文件改动</button>
                 <button id="unicodePreviewBtn" class="editor-btn" type="button" aria-pressed="false" disabled title="只读预览中文 Unicode 转义字符">
