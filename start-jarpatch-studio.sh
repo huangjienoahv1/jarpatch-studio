@@ -12,8 +12,8 @@ if [[ ! -f "$backend_jar" ]]; then
   (cd "$app_root" && mvn "-Dmaven.test.skip=true" package)
 fi
 
-if [[ ! -d "$app_root/frontend/node_modules/electron" ]]; then
-  npm --prefix "$app_root/frontend" ci
+if ! npm --prefix "$app_root/frontend" ls --depth=0 --include=dev --offline >/dev/null 2>&1; then
+  npm --prefix "$app_root/frontend" ci --include=dev
 fi
 
 npm --prefix "$app_root/frontend" start

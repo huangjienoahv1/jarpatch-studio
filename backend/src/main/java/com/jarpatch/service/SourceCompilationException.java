@@ -34,7 +34,16 @@ public final class SourceCompilationException extends IllegalStateException {
         return diagnostics;
     }
 
-    /** 只接纳实际参与编译的输入，无法映射的 javac 消息继续保留在原始输出。 */
+    /**
+     * 将 javac 行号映射到本轮实际读取的输入快照并对照导入基线。
+     * @param cause 含原始 javac 输出的异常
+     * @param message 供任务日志展示的错误说明
+     * @param project 当前项目
+     * @param workspace 提供基线路径的工作区
+     * @param inputs 项目内路径到实际编译输入的映射
+     * @return 包含可导航位置的编译异常
+     * @throws IOException 读取快照或基线失败时抛出
+     */
     static SourceCompilationException from(Throwable cause, String message, ProjectRecord project,
                                            WorkspaceService workspace, Map<String, Path> inputs) throws IOException {
         Map<String, String> paths = new HashMap<>();
@@ -49,8 +58,7 @@ public final class SourceCompilationException extends IllegalStateException {
             if (source == null) continue;
             int number = Integer.parseInt(match.group(2));
             if (!edited.containsKey(source)) {
-                edited.put(source, Files.readAllLines(workspace.resolveSource(project,
-                        source.substring(JarPatchConstants.TREE_SOURCE_PREFIX.length()))));
+                edited.put(source, Files.readAllLines(inputs.get(source)));
                 Path file = workspace.resolveBaseline(project, source);
                 if (Files.isRegularFile(file)) {
                     baseline.put(source, new LinkedHashSet<>(Files.readAllLines(file)));

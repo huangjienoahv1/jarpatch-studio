@@ -205,9 +205,12 @@ const TREE_ICON_SVG_MAP = {
   binary: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>',
   file: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>'
 };
+const STORAGE_KEY_PINNED_PROJECTS = 'jarpatch.pinnedProjects.';
+const PIN_ICON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3h8l-1 7 3 3v2H6v-2l3-3z"/><path d="M12 15v6"/></svg>';
 const DELETE_ICON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>';
 const STORAGE_KEY_COMPACT_FOLDERS = 'jarpatch.compactFolders';
 const MAX_OPEN_EDITOR_TABS = 12;
+const MAX_RECENTLY_CLOSED_TABS = 20;
 const TAB_CLOSE_ICON_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 const MESSAGE_PATH_COPIED = '文件路径已复制';
 const MESSAGE_PATH_COPY_FAILED = '复制文件路径失败';
@@ -377,9 +380,18 @@ const state = {
   aiRequestContext: null,
   aiResult: null,
   allProjects: [],
+  projectListRequestId: 0,
+  pinnedProjectIds: new Set(),
+  projectSourceLabels: new Map(),
   openTabs: [],
+  closedTabs: [],
+  compileProblems: [],
+  staleCompilePaths: new Set(),
+  compileProblemIndex: -1,
   savingTabsForCompile: false,
-  activeSearchPath: null,
+  formattingTab: null,
+  searchRequestId: 0,
+  selectedSearchResult: null,
   lastSearchKeyword: '',
   currentProjectHistory: null,
   activeHistoryTab: HISTORY_TAB_OPERATIONS,
@@ -674,6 +686,12 @@ function hasDrafts() {
 }
 
 function releaseInactiveTabs() {
+  closeEditorMenus();
+  resetJumpHistory();
+  stopFileBaseline();
+  indexedTree = null;
+  fileIndex = null;
+  document.getElementById('editorPicker').close();
   renderCompileDiagnostics();
   for (const tab of state.openTabs) {
     if (tab.model !== elements.editor.model) {
@@ -681,6 +699,7 @@ function releaseInactiveTabs() {
     }
   }
   state.openTabs = [];
+  state.closedTabs = [];
 }
 
 
@@ -688,6 +707,13 @@ function releaseInactiveTabs() {
  * 重绘编辑器顶部多文件标签栏。
  */
 function renderEditorTabs() {
+  document.getElementById('recentTabsBtn').disabled = !state.closedTabs.length ||
+    Boolean(state.taskStarting || state.currentTask || state.savingTabsForCompile);
+  const draftCount = state.openTabs.filter(tabIsDirty).length;
+  const saveAll = document.getElementById('saveAllBtn');
+  saveAll.hidden = draftCount < 2;
+  saveAll.disabled = !draftCount || state.savingTabsForCompile || Boolean(state.currentTask || state.taskStarting);
+  scheduleSessionWrite();
   if (!state.currentTask && !state.taskStarting) {
     setButtonLabel(elements.compileBtn, hasDrafts() ? BUTTON_SAVE_COMPILE : BUTTON_TEXT_COMPILE);
   }
@@ -698,15 +724,17 @@ function renderEditorTabs() {
   }
   elements.editorTabs.hidden = false;
   const fragment = document.createDocumentFragment();
+  const labels = editorTabLabels(state.openTabs);
   for (const tab of state.openTabs) {
     const active = tab.path === state.currentFilePath;
-    const fileName = tab.path.split('/').pop() || tab.path;
+    const fileName = labels.get(tab.path);
     const tabBtn = document.createElement('div');
     tabBtn.className = `editor-tab ${active ? 'active' : ''}`;
     tabBtn.setAttribute('role', 'tab');
     tabBtn.setAttribute('aria-selected', String(active));
     tabBtn.title = tab.path;
-    tabBtn.tabIndex = 0;
+    if (fileName !== tab.path.split('/').pop()) tabBtn.dataset.ambiguous = 'true';
+    tabBtn.tabIndex = active ? 0 : -1;
 
     if (tabIsDirty(tab)) {
       const dot = document.createElement('span');
@@ -725,6 +753,7 @@ function renderEditorTabs() {
     closeBtn.className = 'editor-tab-close';
     closeBtn.setAttribute('aria-label', `关闭 ${fileName}`);
     closeBtn.title = '关闭标签';
+    closeBtn.tabIndex = active ? 0 : -1;
     closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
     closeBtn.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -737,10 +766,23 @@ function renderEditorTabs() {
         void openFile({ path: tab.path, kind: tab.kind, editable: true });
       }
     });
-    tabBtn.addEventListener('keydown', (event) => {
-      if ((event.key === 'Enter' || event.key === ' ') && tab.path !== state.currentFilePath) {
-        event.preventDefault();
-        void openFile({ path: tab.path, kind: tab.kind, editable: true });
+    tabBtn.addEventListener('keydown', async (event) => {
+      if (event.target !== tabBtn || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const tabs = state.openTabs;
+      const index = tabs.indexOf(tab);
+      let next;
+      switch (event.key) {
+        case 'ArrowLeft': next = tabs[(index + tabs.length - 1) % tabs.length]; break;
+        case 'ArrowRight': next = tabs[(index + 1) % tabs.length]; break;
+        case 'Home': next = tabs[0]; break;
+        case 'End': next = tabs[tabs.length - 1]; break;
+        case 'Enter':
+        case ' ': next = tab; break;
+        default: return;
+      }
+      event.preventDefault();
+      if (await openFile(next) && activeTab() === next) {
+        elements.editorTabs.querySelector('[aria-selected="true"]')?.focus();
       }
     });
     fragment.appendChild(tabBtn);
@@ -759,24 +801,36 @@ async function closeEditorTab(targetPath) {
     return;
   }
   const tab = state.openTabs[index];
+  const focusInTabs = elements.editorTabs.contains(document.activeElement);
   if (state.currentSavePromise && !(await state.currentSavePromise)) return;
   if (!(await confirmDiscardUnsavedChanges([tab])) || !state.openTabs.includes(tab)) {
     return;
   }
   if (state.taskStarting || state.currentTask || state.savingTabsForCompile) return;
   const closingActive = tab.path === state.currentFilePath;
-  state.openTabs.splice(state.openTabs.indexOf(tab), 1);
+  state.closedTabs.unshift({
+    path: tab.path, kind: tab.kind, encoding: tab.encoding,
+    viewState: closingActive ? elements.editor.saveViewState() : tab.viewState
+  });
+  if (state.closedTabs.length > MAX_RECENTLY_CLOSED_TABS) state.closedTabs.pop();
+  const closingIndex = state.openTabs.indexOf(tab);
+  state.openTabs.splice(closingIndex, 1);
+  writeEditorSession();
   if (closingActive) {
     state.fileOpenRequestId++;
     clearActiveFileState();
   } else {
     tab.model.dispose();
   }
-  const next = state.openTabs[index] || state.openTabs[index - 1];
+  const next = state.openTabs[closingIndex] || state.openTabs[closingIndex - 1];
   if (closingActive && next) {
     await openFile(next);
   } else {
     renderEditorTabs();
+  }
+  if (focusInTabs && !workspaceOverlayOpen()) {
+    const focusTarget = elements.editorTabs.querySelector('[aria-selected="true"]') || document.getElementById('openFilePickerBtn');
+    focusTarget.focus();
   }
 }
 
@@ -784,6 +838,8 @@ async function closeEditorTab(targetPath) {
  * 清空当前打开的文件状态并回到编辑器空态，同时保持项目已打开。
  */
 function clearActiveFileState() {
+  stopFileBaseline();
+  document.getElementById('fileBaselineBtn').disabled = true;
   state.documentSessionId++;
   state.currentFilePath = null;
   closeUnicodePreview();
@@ -961,7 +1017,15 @@ function updateEditorActionButtons() {
   const editableView = hasFile && !activeTab()?.readOnly && !state.unicodePreviewOpen;
   const javaFile = editableView && isJavaSourceFile(state.currentFilePath);
   const aiEnabled = Boolean(state.developmentSettings && state.developmentSettings.aiEnabled);
+  document.getElementById('javaActions').hidden = !javaFile;
+  document.getElementById('aiActions').hidden = !aiEnabled || !editableView;
+  document.getElementById('revealFileBtn').disabled = !hasFile;
+  document.getElementById('fileBaselineBtn').disabled = !hasFile || activeTab()?.baselineText == null || state.unicodePreviewOpen;
+  document.getElementById('formatDocumentBtn').disabled = !canFormatDocument() || state.formattingTab === activeTab();
   elements.findInEditorBtn.disabled = !hasFile;
+  document.getElementById('referencesBtn').disabled = !javaFile || !state.languageServerReady;
+  document.getElementById('implementationsBtn').disabled = !javaFile || !state.languageServerReady;
+  document.getElementById('methodOutlineBtn').disabled = !javaFile || !state.languageServerReady;
   elements.quickFixBtn.disabled = !javaFile || !state.languageServerReady;
   elements.organizeImportsBtn.disabled = !javaFile || !state.languageServerReady;
   elements.aiInlineBtn.disabled = !editableView || !aiEnabled;
@@ -1140,6 +1204,7 @@ function decodeChineseUnicodeEscapes(content) {
 function ensureUnicodePreviewView() {
   if (!state.unicodePreviewView) {
     state.unicodePreviewView = window.jarPatchEditor.createUnicodePreviewView(elements.unicodePreview);
+    state.unicodePreviewView.setReadingOptions(readingOptions());
     state.unicodePreviewView.onCursorChange((position) => {
       if (state.unicodePreviewOpen) {
         updateCursorStatus(position);
@@ -1435,6 +1500,7 @@ function restoreWorkspaceControls() {
   if (state.taskStarting || state.currentTask) {
     return;
   }
+  document.getElementById('saveAllBtn').disabled = !hasDrafts() || state.savingTabsForCompile;
   elements.openArchiveBtn.disabled = false;
   elements.sidebarQuickOpenBtn.disabled = false;
   elements.settingsBtn.disabled = false;
@@ -1443,11 +1509,13 @@ function restoreWorkspaceControls() {
   elements.projectHistoryBtn.disabled = !state.currentProject;
   elements.cleanupWorkspaceBtn.disabled = !state.currentProject;
   elements.orphanWorkspacesBtn.disabled = false;
-  elements.projectList.style.pointerEvents = '';
+  elements.projectList.inert = false;
   elements.fileTree.style.pointerEvents = '';
-  elements.searchResults.style.pointerEvents = '';
+  elements.searchResults.inert = false;
   elements.analysisToggleBtn.disabled = false;
   elements.analysisCloseBtn.disabled = false;
+  document.getElementById('openFilePickerBtn').disabled = !state.currentProject;
+  document.getElementById('recentTabsBtn').disabled = !state.closedTabs.length || state.savingTabsForCompile;
   elements.compactFoldersBtn.disabled = !state.currentProject;
   elements.collapseTreeBtn.disabled = !state.currentProject;
   elements.searchInput.disabled = !state.currentProject;
@@ -1487,9 +1555,9 @@ function lockWorkspaceControls() {
   elements.projectHistoryBtn.disabled = true;
   elements.cleanupWorkspaceBtn.disabled = true;
   elements.orphanWorkspacesBtn.disabled = true;
-  elements.projectList.style.pointerEvents = 'none';
+  elements.projectList.inert = true;
   elements.fileTree.style.pointerEvents = 'none';
-  elements.searchResults.style.pointerEvents = 'none';
+  elements.searchResults.inert = true;
   elements.analysisToggleBtn.disabled = true;
   elements.analysisCloseBtn.disabled = true;
   elements.compactFoldersBtn.disabled = true;
@@ -1500,6 +1568,9 @@ function lockWorkspaceControls() {
   elements.fileEncodingSelect.disabled = true;
   elements.unicodePreviewBtn.disabled = true;
   elements.editor.disabled = true;
+  for (const id of ['openFilePickerBtn', 'recentTabsBtn', 'fileBaselineBtn', 'referencesBtn', 'implementationsBtn', 'methodOutlineBtn', 'saveAllBtn', 'formatDocumentBtn']) {
+    document.getElementById(id).disabled = true;
+  }
   elements.quickFixBtn.disabled = true;
   elements.organizeImportsBtn.disabled = true;
   elements.aiInlineBtn.disabled = true;
@@ -2223,6 +2294,7 @@ async function cleanupCurrentWorkspace() {
     await api(`/api/projects/${state.currentProject.id}/workspace?confirmationId=${encodeURIComponent(preview.confirmationId)}`, {
       method: 'DELETE'
     });
+    await eraseEditorSession(state.currentProject);
     resetCurrentProject();
     await loadProjects();
     notify(MESSAGE_WORKSPACE_CLEANUP_SUCCESS, NOTICE_TYPE_SUCCESS);
@@ -2293,16 +2365,87 @@ function formatBytes(bytes) {
   return `${(bytes / BYTES_PER_MEGABYTE).toFixed(2)} MB`;
 }
 
+function readPinnedProjects(userId) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_PINNED_PROJECTS + userId);
+    const ids = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('置顶记录格式无效');
+    return new Set(ids);
+  } catch (error) {
+    notify('读取项目置顶设置失败：' + error.message, NOTICE_TYPE_ERROR);
+    return new Set();
+  }
+}
+
+function togglePinnedProject(project) {
+  const user = window.jarPatchAuth.getCurrentUser();
+  if (!user || elements.projectList.inert) return;
+  const pinned = new Set(state.allProjects.filter(row => state.pinnedProjectIds.has(row.id)).map(row => row.id));
+  if (pinned.has(project.id)) pinned.delete(project.id);
+  else pinned.add(project.id);
+  try {
+    localStorage.setItem(STORAGE_KEY_PINNED_PROJECTS + user.id, JSON.stringify([...pinned]));
+  } catch (error) {
+    notify('保存项目置顶设置失败：' + error.message, NOTICE_TYPE_ERROR);
+    return;
+  }
+  state.pinnedProjectIds = pinned;
+  renderFilteredProjects();
+  document.getElementById('project-pin-' + project.id)?.focus();
+}
+
+// 对完整历史生成同名提示，筛选到单条记录时仍保留来源。
+function projectSourceLabels(projects) {
+  const labels = new Map();
+  const groups = new Map();
+  for (const project of projects) {
+    const name = String(project.name || '').toLowerCase();
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(project);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const byDirectory = new Map();
+    for (const project of group) {
+      const path = (project.originalPath || '').replaceAll('\\', '/');
+      const slash = path.lastIndexOf('/');
+      const directory = slash < 0 ? '' : path.slice(0, slash) || '/';
+      if (!byDirectory.has(directory)) byDirectory.set(directory, []);
+      byDirectory.get(directory).push(project);
+    }
+    const directories = [...byDirectory.keys()];
+    for (const [directory, imports] of byDirectory) {
+      const peers = directories.filter(other => other !== directory);
+      const source = directory ? shortestPathSuffix(directory, peers) || directory : '来源未知';
+      for (const project of imports) {
+        let label = source;
+        if (imports.length > 1) {
+          const workspace = (project.workspacePath || '').replaceAll('\\', '/').split('/').filter(Boolean).pop();
+          label += ' · ' + (workspace || project.id);
+        }
+        labels.set(project.id, label);
+      }
+    }
+  }
+  return labels;
+}
+
 /**
  * 从后端拉取历史项目列表并按当前筛选框实时渲染。
  */
 async function loadProjects() {
+  const request = ++state.projectListRequestId;
+  const userId = window.jarPatchAuth.getCurrentUser()?.id;
+  if (!userId) return;
+  const isCurrent = () => request === state.projectListRequestId && userId === window.jarPatchAuth.getCurrentUser()?.id;
   try {
     const projects = await api('/api/projects');
+    if (!isCurrent()) return;
     state.allProjects = Array.isArray(projects) ? projects : [];
+    state.projectSourceLabels = projectSourceLabels(state.allProjects);
     renderFilteredProjects();
   } catch (error) {
-    appendLog(`读取项目历史失败：${error.message}`);
+    if (isCurrent()) appendLog(`读取项目历史失败：${error.message}`);
   }
 }
 
@@ -2310,18 +2453,12 @@ async function loadProjects() {
  * 按左侧项目筛选框关键词过滤并重绘历史项目列表。
  */
 function renderFilteredProjects() {
-  const keyword = elements.projectSearchInput.value.trim().toLowerCase();
-  if (!keyword) {
-    renderProjects(state.allProjects, false);
-    return;
-  }
-  const filtered = state.allProjects.filter((project) => {
-    const name = String(project.name || '').toLowerCase();
-    const type = String(project.packageType || '').toLowerCase();
-    const workspacePath = String(project.workspacePath || '').toLowerCase();
-    return name.includes(keyword) || type.includes(keyword) || workspacePath.includes(keyword);
-  });
-  renderProjects(filtered, true);
+  const normalize = value => String(value || '').toLowerCase().replaceAll('\\', '/');
+  const keyword = normalize(elements.projectSearchInput.value.trim());
+  const filtered = state.allProjects.filter(project => !keyword ||
+    [project.name, project.packageType, project.workspacePath, project.originalPath].some(value => normalize(value).includes(keyword)));
+  filtered.sort((left, right) => Number(state.pinnedProjectIds.has(right.id)) - Number(state.pinnedProjectIds.has(left.id)));
+  renderProjects(filtered, Boolean(keyword));
 }
 
 /**
@@ -2349,13 +2486,15 @@ function renderProjects(projects, isFiltering = false) {
     const selectButton = document.createElement('button');
     selectButton.className = 'project-main';
     selectButton.type = 'button';
-    selectButton.title = `${project.name}\n${project.workspacePath || ''}`;
+    selectButton.title = [project.name, project.originalPath, project.workspacePath].filter(Boolean).join('\n');
+    const sourceLabel = state.projectSourceLabels.get(project.id);
     const badge = getPackageTypeBadge(project.packageType);
     const cleanedBadge = project.workspaceCleanedAt
       ? `<span class="pkg-badge pkg-cleaned">${MESSAGE_WORKSPACE_CLEANED_MARKER}</span>`
       : '';
     selectButton.innerHTML = `
       <strong>${escapeHtml(project.name)}</strong>
+      ${sourceLabel ? `<span class="project-source">${escapeHtml(sourceLabel)}</span>` : ''}
       <div class="project-meta-row">
         <span class="pkg-badge ${badge.className}">${escapeHtml(badge.label)}</span>
         ${cleanedBadge}
@@ -2364,6 +2503,18 @@ function renderProjects(projects, isFiltering = false) {
     selectButton.disabled = Boolean(project.workspaceCleanedAt);
     selectButton.addEventListener('click', () => selectProject(project));
     item.appendChild(selectButton);
+
+    const pinned = state.pinnedProjectIds.has(project.id);
+    const pinButton = document.createElement('button');
+    pinButton.id = 'project-pin-' + project.id;
+    pinButton.className = 'project-pin';
+    pinButton.type = 'button';
+    pinButton.title = pinned ? '取消置顶' : '置顶项目';
+    pinButton.setAttribute('aria-label', '置顶项目 ' + project.name + (sourceLabel ? ' · ' + sourceLabel : ''));
+    pinButton.setAttribute('aria-pressed', String(pinned));
+    pinButton.innerHTML = PIN_ICON_SVG;
+    pinButton.addEventListener('click', () => togglePinnedProject(project));
+    item.appendChild(pinButton);
 
     if (canDelete) {
       const deleteButton = document.createElement('button');
@@ -2384,6 +2535,8 @@ async function selectProject(project) {
   if (project.workspaceCleanedAt || !(await confirmDiscardUnsavedChanges())) {
     return;
   }
+  endEditorSession(true);
+  elements.appShell.inert = true;
   const projectSessionId = ++state.projectSessionId;
   state.fileOpenRequestId++;
   state.documentSessionId++;
@@ -2392,8 +2545,6 @@ async function selectProject(project) {
   state.currentFilePath = null;
   state.currentTree = null;
   releaseInactiveTabs();
-  state.activeSearchPath = null;
-  state.lastSearchKeyword = '';
   state.expandedPaths = new Set(['']);
   elements.editor.closeDocument();
   updateCurrentProjectBadge(project);
@@ -2404,9 +2555,7 @@ async function selectProject(project) {
   restoreWorkspaceControls();
   elements.searchInput.disabled = false;
   elements.searchBtn.disabled = false;
-  elements.searchInput.value = '';
-  elements.searchResults.innerHTML = '';
-  updateSearchClearButton();
+  resetProjectSearch();
   elements.saveBtn.disabled = true;
   elements.saveBtn.classList.remove('busy');
   elements.activeFileDirtyDot.hidden = true;
@@ -2420,14 +2569,18 @@ async function selectProject(project) {
   updateCursorStatus(null);
   updateEditorEmptyState();
   resetAnalysisPanel();
-  await loadTree(project.id);
-  if (state.projectSessionId !== projectSessionId) {
-    return;
+  try {
+    await loadTree(project.id);
+    if (state.projectSessionId !== projectSessionId) return;
+    await loadProjects();
+    if (state.projectSessionId !== projectSessionId) return;
+    await elements.editor.stopLanguageServer();
+    if (state.projectSessionId !== projectSessionId) return;
+    await restoreEditorSession(project, projectSessionId);
+  } finally {
+    if (state.projectSessionId === projectSessionId) elements.appShell.inert = false;
   }
-  await loadProjects();
-  if (state.projectSessionId === projectSessionId) {
-    await startLanguageIntelligence(project);
-  }
+  if (state.projectSessionId === projectSessionId) await startLanguageIntelligence(project);
 }
 
 /**
@@ -2443,6 +2596,11 @@ async function deleteProjectHistory(project) {
   if (state.currentProject && state.currentProject.id === project.id && !(await confirmDiscardUnsavedChanges())) {
     return;
   }
+  const details = [
+    { label: '项目名称', value: project.name },
+    { label: '原包路径', value: project.originalPath || '-' },
+    { label: '工作区路径', value: project.workspacePath || '-' }
+  ];
   try {
     if (!project.workspaceCleanedAt) {
       const choice = await window.jarPatchDialogs.confirm({
@@ -2450,10 +2608,7 @@ async function deleteProjectHistory(project) {
         message: '请选择仅移除历史记录，或连同清理本地工作区目录。保留工作区目录后，可在「扫描孤立工作区」中查看。',
         tone: window.jarPatchDialogs.TONE_DANGER,
         cancelValue: DELETE_ACTION_CANCEL,
-        details: [
-          { label: '项目名称', value: project.name },
-          { label: '工作区路径', value: project.workspacePath || '-' }
-        ],
+        details,
         actions: [
           { value: DELETE_ACTION_CANCEL, label: '取消', variant: window.jarPatchDialogs.VARIANT_SECONDARY },
           { value: DELETE_ACTION_HISTORY_ONLY, label: '仅删除历史', variant: window.jarPatchDialogs.VARIANT_SECONDARY },
@@ -2472,6 +2627,7 @@ async function deleteProjectHistory(project) {
     } else {
       const confirmed = await window.jarPatchDialogs.confirm({
         title: '确认删除项目历史',
+        details,
         message: `${MESSAGE_PROJECT_HISTORY_DELETE_CONFIRM_PREFIX}${project.name}${MESSAGE_PROJECT_HISTORY_DELETE_CONFIRM_SUFFIX}`,
         tone: window.jarPatchDialogs.TONE_DANGER,
         actions: [
@@ -2484,6 +2640,7 @@ async function deleteProjectHistory(project) {
       }
     }
     await api(`/api/projects/${project.id}`, { method: 'DELETE' });
+    await eraseEditorSession(project);
     if (state.currentProject && state.currentProject.id === project.id) {
       resetCurrentProject();
     }
@@ -2495,6 +2652,8 @@ async function deleteProjectHistory(project) {
 }
 
 function resetCurrentProject() {
+  elements.appShell.inert = false;
+  endEditorSession();
   state.projectSessionId++;
   state.fileOpenRequestId++;
   state.documentSessionId++;
@@ -2503,8 +2662,6 @@ function resetCurrentProject() {
   state.currentFilePath = null;
   state.currentTree = null;
   releaseInactiveTabs();
-  state.activeSearchPath = null;
-  state.lastSearchKeyword = '';
   state.expandedPaths = new Set(['']);
   updateCurrentProjectBadge(null);
   elements.currentProjectName.textContent = MESSAGE_PROJECT_NOT_OPENED;
@@ -2515,9 +2672,7 @@ function resetCurrentProject() {
   elements.searchBtn.disabled = true;
   elements.saveBtn.disabled = true;
   elements.fileEncodingSelect.disabled = true;
-  elements.searchInput.value = '';
-  elements.searchResults.innerHTML = '';
-  updateSearchClearButton();
+  resetProjectSearch();
   elements.fileTree.classList.add('empty');
   elements.fileTree.textContent = MESSAGE_FILE_TREE_EMPTY;
   closeUnicodePreview();
@@ -2755,7 +2910,7 @@ async function handleTreeClick(node, chain = [node]) {
     return;
   }
   if (node.editable || node.kind === NESTED_XML_KIND) {
-    openFile(node);
+    void jumpToLocation(node);
     return;
   }
   if (node.kind === 'SIGNATURE') {
@@ -2788,7 +2943,7 @@ async function loadTreeChildren(node) {
   node.hasChildren = children.length > 0;
 }
 
-async function openFile(node, encoding = null) {
+async function openFile(node, encoding = null, initialViewState = null) {
   if (!state.currentProject) {
     return;
   }
@@ -2824,7 +2979,7 @@ async function openFile(node, encoding = null) {
     elements.editor.openDocument({
       content: contentView?.content,
       model: contentView ? null : tab.model,
-      viewState: tab?.viewState,
+      viewState: tab?.viewState ?? initialViewState,
       path: node.path,
       absolutePath: `${normalizedWorkspacePath}/${node.path}`,
       language: window.jarPatchEditor.detectLanguage(node.path)
@@ -2833,6 +2988,7 @@ async function openFile(node, encoding = null) {
       const kind = node.path.startsWith(NESTED_XML_PATH_PREFIX) ? NESTED_XML_KIND : node.kind;
       tab = { path: node.path, kind };
       state.openTabs.push(tab);
+      state.closedTabs = state.closedTabs.filter(entry => entry.path !== tab.path);
     }
     if (contentView) {
       Object.assign(tab, { model: elements.editor.model,
@@ -2856,8 +3012,11 @@ async function openFile(node, encoding = null) {
     updateLanguageStatus(node.path);
     updateCursorStatus(elements.editor.getCursorPosition());
     updateEditorEmptyState();
+    applyCompileMarkers(tab);
+    void loadFileBaseline(tab);
     updateDirtyIndicator();
     updateEditorActionButtons();
+    elements.editorTabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     renderCurrentTree(true);
     return true;
   } catch (error) {
@@ -2868,26 +3027,30 @@ async function openFile(node, encoding = null) {
 }
 
 async function searchProject() {
-  if (!state.currentProject) {
-    return;
-  }
+  if (!state.currentProject || elements.searchInput.disabled) return;
   const keyword = elements.searchInput.value.trim();
   if (!keyword) {
-    state.lastSearchKeyword = '';
-    state.activeSearchPath = null;
-    elements.searchResults.innerHTML = '';
-    updateSearchClearButton();
+    clearSearchResults();
     notify(MESSAGE_SEARCH_KEYWORD_EMPTY, NOTICE_TYPE_INFO);
     return;
   }
+  if (state.lastSearchKeyword === keyword && elements.searchResults.getAttribute('aria-busy') === 'true') return;
+  const request = ++state.searchRequestId;
+  state.selectedSearchResult = null;
+  state.lastSearchKeyword = keyword;
+  elements.searchResults.setAttribute('aria-busy', 'true');
+  showSearchMessage('正在搜索“' + keyword + '”…');
   try {
-    state.lastSearchKeyword = keyword;
-    state.activeSearchPath = null;
     const results = await api(`/api/projects/${state.currentProject.id}/search?keyword=${encodeURIComponent(keyword)}`);
+    if (request !== state.searchRequestId) return;
     renderSearchResults(results);
-    notify(`${MESSAGE_SEARCH_SUCCESS}：${keyword}，${results.length} 条结果`, NOTICE_TYPE_SUCCESS);
+    notify(`${MESSAGE_SEARCH_SUCCESS}：${keyword}，返回 ${results.length} 条结果`, NOTICE_TYPE_SUCCESS);
   } catch (error) {
+    if (request !== state.searchRequestId) return;
+    showSearchMessage('搜索失败，可按 Enter 重试。');
     notify(`${MESSAGE_SEARCH_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
+  } finally {
+    if (request === state.searchRequestId) elements.searchResults.removeAttribute('aria-busy');
   }
 }
 
@@ -2904,12 +3067,10 @@ function highlightSearchPreview(preview, keyword) {
   if (!query) {
     return escapeHtml(source);
   }
-  const lowerSource = source.toLowerCase();
-  const lowerQuery = query.toLowerCase();
   let cursor = 0;
   let output = '';
   while (cursor < source.length) {
-    const matchIndex = lowerSource.indexOf(lowerQuery, cursor);
+    const matchIndex = source.indexOf(query, cursor);
     if (matchIndex < 0) {
       output += escapeHtml(source.slice(cursor));
       break;
@@ -2921,53 +3082,74 @@ function highlightSearchPreview(preview, keyword) {
   return output;
 }
 
-function renderSearchResults(results) {
-  elements.searchResults.innerHTML = '';
-  if (!results.length) {
-    elements.searchResults.innerHTML = '<div class="empty">没有搜索结果</div>';
-    updateSearchClearButton();
-    return;
-  }
-  const header = document.createElement('div');
-  header.className = 'search-results-header';
-  header.innerHTML = `<span>找到 ${results.length} 条结果</span><span>点击跳转定位</span>`;
-  elements.searchResults.appendChild(header);
-
-  results.forEach((result) => {
-    const resultKey = `${result.path}:${result.lineNumber}`;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `search-result ${state.activeSearchPath === resultKey ? 'active' : ''}`.trim();
-    button.dataset.resultKey = resultKey;
-    button.innerHTML = `<strong>${escapeHtml(result.path)}:${result.lineNumber}</strong><span>${highlightSearchPreview(result.preview, state.lastSearchKeyword)}</span>`;
-    button.addEventListener('click', () => {
-      state.activeSearchPath = resultKey;
-      elements.searchResults.querySelectorAll('.search-result').forEach((node) => {
-        node.classList.toggle('active', node.dataset.resultKey === resultKey);
-      });
-      void openSearchResult(result);
-    });
-    elements.searchResults.appendChild(button);
-  });
+function showSearchMessage(message) {
+  const status = document.createElement('div');
+  status.className = 'search-results-header';
+  status.setAttribute('role', 'status');
+  status.textContent = message;
+  elements.searchResults.replaceChildren(status);
   updateSearchClearButton();
 }
 
-async function openSearchResult(result) {
-  await expandPathParents(result.path);
-  if (state.currentTree) {
-    renderCurrentTree(true);
-  } else {
-    await loadTree(state.currentProject.id);
+function renderSearchResults(results) {
+  if (!results.length) {
+    showSearchMessage('没有匹配项，请缩短关键词或检查大小写。');
+    return;
   }
-  const opened = await openFile({
-    path: result.path,
-    kind: 'SEARCH_RESULT',
-    editable: true
-  });
-  if (opened && state.currentFilePath === result.path) focusEditorLine(result.lineNumber);
+  const groups = new Map();
+  for (const result of results) {
+    if (!groups.has(result.path)) groups.set(result.path, []);
+    groups.get(result.path).push(result);
+  }
+  showSearchMessage(`显示 ${groups.size} 个文件中的 ${results.length} 条结果`);
+  for (const [path, hits] of groups) {
+    const group = document.createElement('details');
+    group.className = 'search-file';
+    group.open = true;
+    const summary = document.createElement('summary');
+    summary.textContent = `${path}（${hits.length}）`;
+    group.appendChild(summary);
+
+    for (const result of hits) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'search-result';
+      button.title = `${path} · 第 ${result.lineNumber} 行\n${result.preview}`;
+      button.innerHTML = `<strong>${Number(result.lineNumber)}</strong><span>${highlightSearchPreview(result.preview, state.lastSearchKeyword)}</span>`;
+      button.setAttribute('aria-label', button.title);
+      button.addEventListener('click', () => {
+        if (elements.searchInput.disabled) return;
+        elements.searchResults.querySelector('[aria-current]')?.removeAttribute('aria-current');
+        button.setAttribute('aria-current', 'location');
+        void openSearchResult(result);
+      });
+      group.appendChild(button);
+    }
+    elements.searchResults.appendChild(group);
+  }
+}
+
+async function openSearchResult(result) {
+  const request = state.searchRequestId;
+  state.selectedSearchResult = result;
+  const stillSelected = () => request === state.searchRequestId && result === state.selectedSearchResult && !elements.searchInput.disabled;
+  try {
+    await expandPathParents(result.path);
+    if (!stillSelected()) return;
+    if (state.currentTree) {
+      renderCurrentTree(true);
+    } else {
+      await loadTree(state.currentProject.id);
+    }
+    if (!stillSelected()) return;
+    await jumpToLocation({ path: result.path, kind: 'SEARCH_RESULT', line: result.lineNumber });
+  } catch (error) {
+    if (stillSelected()) notify(MESSAGE_FILE_OPEN_FAILED + '：' + error.message, NOTICE_TYPE_ERROR);
+  }
 }
 
 async function expandPathParents(path, expandArchive = false) {
+  const session = state.projectSessionId;
   const nestedXml = path.startsWith(NESTED_XML_PATH_PREFIX);
   let treePath = expandArchive ? `${path}/` : path;
   if (nestedXml) {
@@ -2977,6 +3159,7 @@ async function expandPathParents(path, expandArchive = false) {
   const parts = treePath.split('/');
   let current = '';
   let currentNode = state.currentTree;
+  state.expandedPaths.add('');
   for (let index = 0; index < parts.length - 1; index++) {
     current = current ? `${current}/${parts[index]}` : parts[index];
     state.expandedPaths.add(current);
@@ -2986,9 +3169,10 @@ async function expandPathParents(path, expandArchive = false) {
     if (!currentNode.childrenLoaded) {
       await loadTreeChildren(currentNode);
     }
+    if (session !== state.projectSessionId) return;
     currentNode = (currentNode.children || []).find((child) => child.path === current) || null;
   }
-  if ((nestedXml || expandArchive) && currentNode) await loadTreeChildren(currentNode);
+  if (currentNode && !currentNode.childrenLoaded) await loadTreeChildren(currentNode);
 }
 
 /**
@@ -3108,6 +3292,55 @@ async function saveTab(tab) {
   }
 }
 
+const HTTP_FILE_VERSION_CONFLICT = 409;
+
+async function resolveSaveConflict(tab, projectId) {
+  const session = state.projectSessionId;
+  const isOpen = () => session === state.projectSessionId && state.openTabs.includes(tab);
+  if (!isOpen()) return;
+  if (activeTab() !== tab) {
+    if (!state.savingTabsForCompile || !await openFile(tab)) {
+      notify('磁盘版本已变化，请返回该标签保存以对比：' + tab.path, NOTICE_TYPE_INFO);
+      return;
+    }
+  }
+  const model = tab.model;
+  const version = model.getVersionId();
+  const documentId = state.documentSessionId;
+  const current = () => isOpen() && activeTab() === tab && tab.model === model && documentId === state.documentSessionId &&
+    model.getVersionId() === version && !state.currentTask && !state.taskStarting;
+  const url = '/api/projects/' + projectId + '/files/content?path=' + encodeURIComponent(tab.path) +
+    '&encoding=' + encodeURIComponent(tab.encoding);
+  const disk = await api(url);
+  if (!current() || workspaceOverlayOpen()) {
+    if (isOpen()) notify('草稿已保留，请再次保存以对比最新版本', NOTICE_TYPE_INFO);
+    return;
+  }
+  const draft = model.getValue();
+  const choice = await compareText('保存冲突 · ' + tab.path, { path: tab.path,
+    originalContent: disk.content, currentContent: draft, originalLabel: '当前磁盘版本', currentLabel: '未保存的草稿'
+  }, 'conflict');
+  if (!current() || (choice !== 'disk' && choice !== 'draft')) return;
+  const latest = await api(url);
+  if (!current()) return;
+  if (latest.contentHash !== disk.contentHash || (choice === 'draft' && latest.readOnly)) {
+    notify('磁盘版本或写入权限已变化，草稿已保留，请重新核对', NOTICE_TYPE_INFO);
+    return;
+  }
+  const cursorPosition = elements.editor.getCursorPosition();
+  if (draft !== latest.content && !elements.editor.replaceContentUndoable(latest.content, { cursorPosition })) return;
+  Object.assign(tab, { hash: latest.contentHash, savedVersion: model.getAlternativeVersionId(),
+    encoding: latest.encoding, readOnly: Boolean(latest.readOnly) });
+  if (choice === 'draft' && draft !== latest.content) elements.editor.replaceContentUndoable(draft, { cursorPosition });
+  elements.editor.setReadOnly(tab.readOnly);
+  elements.saveBtn.disabled = tab.readOnly;
+  elements.fileEncodingSelect.value = tab.encoding;
+  updateDirtyIndicator();
+  updateEditorActionButtons();
+  writeEditorSession();
+  notify(choice === 'disk' ? '已载入磁盘版本' : '已核对磁盘版本，可继续编辑并手动保存', NOTICE_TYPE_INFO);
+}
+
 async function writeTabSnapshot(tab) {
   const projectId = state.currentProject.id;
   const model = tab.model;
@@ -3120,6 +3353,7 @@ async function writeTabSnapshot(tab) {
     });
     if (!state.openTabs.includes(tab) || model !== tab.model) return false;
     Object.assign(tab, { savedVersion: version, hash: result.contentHash, encoding: result.encoding });
+    writeEditorSession();
     if (activeTab() === tab) {
       if (!tabIsDirty(tab)) elements.editor.didSave();
       updateDirtyIndicator();
@@ -3129,6 +3363,14 @@ async function writeTabSnapshot(tab) {
     notify(`${MESSAGE_SAVE_SUCCESS}：${tab.path}`, NOTICE_TYPE_SUCCESS);
     return true;
   } catch (error) {
+    if (error.httpStatus === HTTP_FILE_VERSION_CONFLICT && state.openTabs.includes(tab) && model === tab.model) {
+      try {
+        await resolveSaveConflict(tab, projectId);
+      } catch (readError) {
+        notify('读取或对比磁盘版本失败，草稿已保留：' + readError.message, NOTICE_TYPE_ERROR);
+      }
+      return false;
+    }
     notify(`${MESSAGE_SAVE_FAILED}：${tab.path} · ${error.message}`, NOTICE_TYPE_ERROR);
     return false;
   }
@@ -3555,13 +3797,15 @@ async function openFileFromAnalysis(filePath) {
   if (!state.currentProject || !filePath) {
     return;
   }
+  const session = state.projectSessionId;
   const archive = isExtractedJarPath(filePath);
   await expandPathParents(filePath, archive);
+  if (session !== state.projectSessionId) return;
   if (state.currentTree) {
     renderCurrentTree(true);
   }
   if (archive) return;
-  await openFile({
+  await jumpToLocation({
     path: filePath,
     kind: filePath.toLowerCase().endsWith('.java') ? 'SOURCE' : 'RESOURCE',
     editable: true
@@ -3589,7 +3833,20 @@ function updateAnalysisBadge(report) {
   elements.analysisBadge.textContent = riskCount ? `${riskCount} ${MESSAGE_ANALYSIS_RISK_COUNT_SUFFIX}` : MESSAGE_ANALYSIS_NO_RISK;
 }
 
+function applyCompileMarkers(tab) {
+  const problems = state.staleCompilePaths.has(tab.path) || tabIsDirty(tab)
+    ? [] : state.compileProblems.filter(problem => problem.path === tab.path);
+  elements.editor.setCompileMarkers(tab.model, problems);
+}
+
 function renderCompileDiagnostics(diagnostics = []) {
+  state.compileProblems = diagnostics;
+  state.compileProblemIndex = -1;
+  state.staleCompilePaths.clear();
+  for (const tab of state.openTabs) {
+    if (tabIsDirty(tab)) state.staleCompilePaths.add(tab.path);
+    applyCompileMarkers(tab);
+  }
   const panel = elements.compileDiagnostics;
   elements.compileDiagnosticList.replaceChildren();
   panel.hidden = !diagnostics.length;
@@ -3601,14 +3858,51 @@ function renderCompileDiagnostics(diagnostics = []) {
     button.type = 'button';
     button.textContent = problem.archive + ' · ' + problem.path + ' (' + problem.line + ') · '
       + problem.origin + ' · ' + problem.message;
+    button.dataset.problemPath = problem.path;
+    if (state.staleCompilePaths.has(problem.path)) button.textContent += '（上次编译）';
     button.addEventListener('click', async () => {
       if (session !== state.projectSessionId) return;
-      const opened = await openFile({ path: problem.path, kind: 'SOURCE' });
-      if (opened && session === state.projectSessionId && state.currentFilePath === problem.path) {
-        focusEditorLine(problem.line);
-      }
+      state.compileProblemIndex = diagnostics.indexOf(problem);
+      await jumpToLocation({ path: problem.path, kind: 'SOURCE', line: problem.line });
     });
     elements.compileDiagnosticList.appendChild(button);
+  }
+}
+
+async function saveAllDrafts(session, reportSuccess = false) {
+  if (state.currentSavePromise && !(await state.currentSavePromise)) return false;
+  const saved = [];
+  for (const tab of state.openTabs.slice()) {
+    if (session !== state.projectSessionId) return false;
+    if (!state.openTabs.includes(tab) || !tabIsDirty(tab)) continue;
+    const ok = await saveTab(tab);
+    if (session !== state.projectSessionId) return false;
+    if (ok) saved.push(tab.path);
+    if (!ok || tabIsDirty(tab)) {
+      await openFile(tab);
+      if (session === state.projectSessionId) notify('批量保存已停止于 ' + tab.path +
+        (saved.length ? ' · 已写入：' + saved.join('、') : ' · 本次未写入文件'), NOTICE_TYPE_INFO);
+      return false;
+    }
+  }
+  if (session !== state.projectSessionId) return false;
+  if (hasDrafts()) {
+    notify('保存期间出现新修改，请再次保存', NOTICE_TYPE_INFO);
+    return false;
+  }
+  if (reportSuccess) notify('全部保存完成 · ' + saved.length + ' 个文件', NOTICE_TYPE_SUCCESS);
+  return true;
+}
+
+async function saveAllFiles() {
+  if (!hasDrafts() || state.savingTabsForCompile || state.taskStarting || state.currentTask) return;
+  state.savingTabsForCompile = true;
+  renderEditorTabs();
+  try {
+    await saveAllDrafts(state.projectSessionId, true);
+  } finally {
+    state.savingTabsForCompile = false;
+    renderEditorTabs();
   }
 }
 
@@ -3623,16 +3917,7 @@ async function compileProject() {
   state.fileOpenRequestId++;
   renderCompileDiagnostics();
   try {
-    if (state.currentSavePromise && !(await state.currentSavePromise)) return;
-    for (const tab of state.openTabs.slice()) {
-      if (state.projectSessionId !== session) return;
-      if (state.openTabs.includes(tab) && tabIsDirty(tab) && !(await saveTab(tab))) return;
-    }
-    if (state.projectSessionId !== session) return;
-    if (hasDrafts()) {
-      notify('保存期间出现新修改，请再次保存并编译', NOTICE_TYPE_INFO);
-      return;
-    }
+    if (!(await saveAllDrafts(session))) return;
     const result = await executeTaskOperation(TASK_TYPE_COMPILE, projectId, '开始编译修改过的 Java 文件', (task, signal) => api(`/api/projects/${projectId}/compile`, {
       method: 'POST',
       signal,
@@ -3650,6 +3935,7 @@ async function compileProject() {
     notify(`${MESSAGE_COMPILE_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
   } finally {
     state.savingTabsForCompile = false;
+    renderEditorTabs();
   }
 }
 
@@ -3751,7 +4037,9 @@ function forgetReplacedArchiveTabs(treePath) {
   const encodedArchive = archive.replace(/%/g, '%25').replace(/!/g, '%21');
   const xmlPrefix = NESTED_XML_PATH_PREFIX + encodedArchive + NESTED_XML_SEPARATOR;
   const sourcePrefix = `sources/nested-jars/${archive}/`;
-  const staleTabs = state.openTabs.filter(tab => tab.path.startsWith(xmlPrefix) || tab.path.startsWith(sourcePrefix));
+  const belongsToArchive = tab => tab.path.startsWith(xmlPrefix) || tab.path.startsWith(sourcePrefix);
+  const staleTabs = state.openTabs.filter(belongsToArchive);
+  state.closedTabs = state.closedTabs.filter(tab => !belongsToArchive(tab));
   const current = activeTab();
   state.fileOpenRequestId += 1;
   state.openTabs = state.openTabs.filter(tab => !staleTabs.includes(tab));
@@ -3878,6 +4166,54 @@ function renderPatchDirectoryPreview(preview) {
   }
 }
 
+/** 在既有差异报告中，将草稿、磁盘源码与该源码最近编译的 class 按完整路径关联。 */
+function renderPatchStatuses(fileDiffs) {
+  const byPath = new Map(fileDiffs.map(diff => [diff.path, diff]));
+  const drafts = new Set(state.openTabs.filter(tabIsDirty).map(tab => tab.path));
+  for (const path of drafts) {
+    if (!byPath.has(path)) byPath.set(path, { path });
+  }
+  if (!byPath.size) return;
+  const section = document.createElement('section');
+  section.className = 'diff-artifacts';
+  const heading = document.createElement('strong');
+  heading.textContent = '逐文件补丁状态';
+  section.append(heading);
+  for (const diff of byPath.values()) {
+    const entries = diff.compiledEntries || [];
+    const isSource = diff.path.startsWith('sources/') && isJavaSourceFile(diff.path);
+    let status;
+    if (drafts.has(diff.path)) status = '未保存';
+    else if (diff.status === 'DELETED') status = '工作区文件已删除';
+    else if (!isSource) status = '已保存，可直接导出';
+    else if (!entries.length) status = '已保存待编译';
+    else if (entries.some(entry => !entry.sourceHash)) status = '编译版本待确认，请重新编译';
+    else status = entries.every(entry => entry.sourceHash === diff.currentHash)
+      ? '当前版本已编译' : '已保存待编译';
+    let target = state.currentProject.name;
+    const nestedPrefix = 'sources/nested-jars/';
+    const archiveEnd = diff.path.toLowerCase().indexOf('.jar/', nestedPrefix.length);
+    if (diff.path.startsWith(nestedPrefix) && archiveEnd >= 0) {
+      target = diff.path.slice(nestedPrefix.length, archiveEnd + 4);
+    } else if (diff.path.startsWith(NESTED_XML_PATH_PREFIX)) {
+      target = diff.path.slice(NESTED_XML_PATH_PREFIX.length).split(NESTED_XML_SEPARATOR)[0].replace(/%21/g, '!').replace(/%25/g, '%');
+    }
+    const row = document.createElement('p');
+    row.textContent = status + ' · ' + diff.path + ' → ' + target;
+    section.append(row);
+    if (entries.length) {
+      const outputs = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = '最近编译产物（' + entries.length + '）';
+      const paths = document.createElement('pre');
+      paths.textContent = entries.map(entry => (entry.removed ? '已移除 · ' : '') + entry.path).join('\n');
+      outputs.append(title, paths);
+      section.append(outputs);
+    }
+  }
+  elements.diffContent.append(section);
+}
+
 function renderDiffReport(report) {
   const sourceDiffs = report.sourceDiffs || [];
   const resourceDiffs = report.resourceDiffs || [];
@@ -3887,6 +4223,7 @@ function renderDiffReport(report) {
   elements.diffContent.replaceChildren();
 
   const fileDiffs = [...sourceDiffs, ...resourceDiffs];
+  renderPatchStatuses(fileDiffs);
   for (const diff of fileDiffs) {
     const details = document.createElement('details');
     details.className = 'diff-item';
@@ -3945,7 +4282,7 @@ function renderDiffReport(report) {
     elements.diffContent.appendChild(artifactSection);
   }
 
-  if (fileDiffs.length === 0 && artifacts.length === 0) {
+  if (fileDiffs.length === 0 && artifacts.length === 0 && !hasDrafts()) {
     const empty = document.createElement('div');
     empty.className = 'diff-empty';
     empty.textContent = MESSAGE_DIFF_EMPTY;
@@ -4116,12 +4453,18 @@ function updateSearchClearButton() {
 /**
  * 清空项目搜索输入和搜索结果列表。
  */
-function clearSearchResults() {
+function resetProjectSearch(clearInput = true) {
+  ++state.searchRequestId;
   state.lastSearchKeyword = '';
-  state.activeSearchPath = null;
-  elements.searchInput.value = '';
-  elements.searchResults.innerHTML = '';
+  state.selectedSearchResult = null;
+  if (clearInput) elements.searchInput.value = '';
+  elements.searchResults.replaceChildren();
+  elements.searchResults.removeAttribute('aria-busy');
   updateSearchClearButton();
+}
+
+function clearSearchResults() {
+  resetProjectSearch();
   elements.searchInput.focus();
 }
 
@@ -4444,7 +4787,13 @@ elements.compactFoldersBtn.addEventListener('click', toggleCompactFolders);
 elements.collapseTreeBtn.addEventListener('click', collapseFileTree);
 elements.copyFilePathBtn.addEventListener('click', copyCurrentFilePath);
 elements.clearSearchBtn.addEventListener('click', clearSearchResults);
-elements.searchInput.addEventListener('input', updateSearchClearButton);
+elements.searchInput.addEventListener('input', () => {
+  if (state.lastSearchKeyword && elements.searchInput.value.trim() !== state.lastSearchKeyword) {
+    resetProjectSearch(false);
+  } else {
+    updateSearchClearButton();
+  }
+});
 elements.decompileFilterInput.addEventListener('input', renderDecompileDialog);
 elements.diffExpandAllBtn.addEventListener('click', () => {
   elements.diffContent.querySelectorAll('details.diff-item').forEach((item) => {
@@ -4742,10 +5091,36 @@ elements.settingsDialog.addEventListener('click', (event) => {
   }
 });
 elements.searchInput.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter') {
-    searchProject();
+    event.preventDefault();
+    void searchProject();
+  } else if (event.key === 'ArrowDown') {
+    const first = elements.searchResults.querySelector('details[open] > button') || elements.searchResults.querySelector('summary');
+    if (first) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 });
+elements.searchResults.addEventListener('keydown', (event) => {
+  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  const rows = [...elements.searchResults.querySelectorAll('summary, details[open] > button')];
+  const index = rows.indexOf(event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = event.key === 'ArrowDown' ? Math.min(index + 1, rows.length - 1) : index - 1;
+  (rows[next] || elements.searchInput).focus();
+});
+document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.code === 'KeyF'
+      && state.currentProject && !elements.searchInput.disabled && !workspaceOverlayOpen()) {
+    event.preventDefault();
+    event.stopPropagation();
+    elements.searchInput.focus();
+    elements.searchInput.select();
+  }
+}, true);
 
 /**
  * 初始化桌面工作台、Monaco 编辑器桥接与本地认证会话生命周期。
@@ -4756,13 +5131,18 @@ elements.searchInput.addEventListener('keydown', (event) => {
  */
 async function initializeApplication() {
   initializeTheme();
+  initializeReadingOptions();
   initializeLogPanel();
   initializeCompactFolders();
   updateEditorEmptyState();
   const connection = await window.jarPatch.getBackendConnection();
   window.jarPatchApiClient.configure(connection);
+  elements.editor.onOpenDefinition(jumpToLocation);
   elements.editor.onLanguageStatus(handleLanguageStatus);
-  elements.editor.onCursorChange(updateCursorStatus);
+  elements.editor.onCursorChange(position => {
+    updateCursorStatus(position);
+    scheduleSessionWrite();
+  });
   elements.editor.setAiCompletionProvider(provideAiInlineCompletion);
   handleLanguageStatus({ state: 'idle', message: MESSAGE_LANGUAGE_SERVER_NOT_CONFIGURED });
   initializeTreePanelWidth();
@@ -4770,6 +5150,7 @@ async function initializeApplication() {
 
   await window.jarPatchAuth.initialize({
     onAuthenticated: async (user) => {
+      state.pinnedProjectIds = readPinnedProjects(user.id);
       applyUserRoleUi(user);
       try {
         state.developmentSettings = await window.jarPatch.getDevelopmentSettings();
@@ -4784,6 +5165,9 @@ async function initializeApplication() {
     onLoggedOut: () => {
       closeAllWorkbenchOverlays();
       applyUserRoleUi(null);
+      state.projectListRequestId++;
+      state.pinnedProjectIds.clear();
+      state.projectSourceLabels.clear();
       state.allProjects = [];
       elements.projectSearchInput.value = '';
       renderProjects([], false);
@@ -4818,6 +5202,14 @@ elements.aiAssistantDialog.addEventListener('click', (event) => {
   }
 });
 elements.editor.addEventListener('input', () => {
+  const tab = activeTab();
+  if (tab && !state.staleCompilePaths.has(tab.path) && state.compileProblems.some(problem => problem.path === tab.path)) {
+    state.staleCompilePaths.add(tab.path);
+    elements.editor.setCompileMarkers(tab.model, []);
+    for (const button of elements.compileDiagnosticList.children) {
+      if (button.dataset.problemPath === tab.path) button.textContent += '（上次编译）';
+    }
+  }
   updateDirtyIndicator();
 });
 document.addEventListener('keydown', (event) => {
@@ -4828,6 +5220,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    if (document.getElementById('editorPicker').open || document.getElementById('editorCompare').open) { event.preventDefault(); return; }
     event.preventDefault();
     if (!elements.diffDialog.open && !elements.patchDirectoryDialog.open && !elements.helpDialog.open) {
       saveCurrentFile();
@@ -4835,6 +5228,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 window.addEventListener('beforeunload', (event) => {
+  writeEditorSession();
   if (hasDrafts()) {
     event.preventDefault();
     event.returnValue = '';

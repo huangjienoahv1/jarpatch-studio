@@ -33,8 +33,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-if not exist "%APP_ROOT%frontend\node_modules\electron" (
-    call npm.cmd --prefix "%APP_ROOT%frontend" ci
+call npm.cmd --prefix "%APP_ROOT%frontend" ls --depth=0 --include=dev --offline >nul 2>&1
+if errorlevel 1 (
+    call npm.cmd --prefix "%APP_ROOT%frontend" ci --include=dev
     if errorlevel 1 (
         echo Frontend dependency installation failed.
         pause

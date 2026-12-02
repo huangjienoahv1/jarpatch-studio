@@ -3,6 +3,9 @@ package com.jarpatch.controller;
 import com.jarpatch.common.ApiResponse;
 import com.jarpatch.common.JarPatchConstants;
 import com.jarpatch.service.SourceCompilationException;
+import com.jarpatch.service.FileContentService.FileVersionConflictException;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -32,6 +35,17 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(IllegalArgumentException.class)
     public ApiResponse<Void> handleIllegalArgument(IllegalArgumentException exception) {
+        return ApiResponse.failed(exception.getMessage());
+    }
+
+    /**
+     * 将文件保存的版本冲突与项目锁等其他业务错误区分。
+     * @param exception 编辑器的预期版本已过期
+     * @return 沿用统一格式的错误响应
+     */
+    @ExceptionHandler(FileVersionConflictException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public ApiResponse<Void> handleFileVersionConflict(FileVersionConflictException exception) {
         return ApiResponse.failed(exception.getMessage());
     }
 

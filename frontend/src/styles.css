@@ -3,6 +3,23 @@
    兼容 Chromium 108 (Electron 22 / Win7) 与现代 Electron，支持深色/浅色双主题
    ========================================================================== */
 
+.editor-work-dialog {
+  width: min(820px, 86vw);
+  max-height: 85vh;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 18px;
+}
+.editor-work-dialog input, .editor-work-dialog select { display: block; width: 100%; margin-block: 8px; }
+.editor-work-dialog select { font-family: monospace; }
+.editor-work-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.editor-work-diff { width: 100%; height: 54vh; }
+.baseline-added { border-left: 3px solid #39a667; cursor: pointer; }
+.baseline-changed { border-left: 3px solid #528edf; cursor: pointer; }
+.baseline-deleted { border-left: 3px solid #d96060; cursor: pointer; }
+
 :root,
 body[data-theme="dark"] {
   color-scheme: dark;
@@ -461,6 +478,7 @@ body[data-theme="light"] .icon-sun {
 
 .sidebar-content:not([hidden]) {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -588,11 +606,14 @@ body[data-theme="light"] .icon-sun {
 }
 
 .project-item {
+  flex: none;
   border: 1px solid var(--line-subtle);
   background: var(--surface);
   border-radius: var(--radius-md);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
   align-items: stretch;
   overflow: hidden;
   transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
@@ -632,6 +653,14 @@ body[data-theme="light"] .icon-sun {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.project-source {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 
 .project-meta-row {
@@ -683,6 +712,7 @@ body[data-theme="light"] .icon-sun {
   border-color: var(--danger-border);
 }
 
+.project-pin,
 .project-delete {
   border: 0;
   border-left: 1px solid transparent;
@@ -697,6 +727,26 @@ body[data-theme="light"] .icon-sun {
   transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
 
+.project-pin[aria-pressed="true"] {
+  color: var(--accent-dark);
+  opacity: 1;
+}
+
+.project-pin[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.project-pin:hover {
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+}
+
+.project-item button:focus-visible {
+  outline-offset: -2px;
+}
+
+.project-item:hover .project-pin,
+.project-pin:focus-visible,
 .project-item:hover .project-delete,
 .project-delete:focus-visible {
   opacity: 1;
@@ -1188,7 +1238,24 @@ body.resizing-tree .content-grid {
   border-bottom: 0;
 }
 
+.search-file {
+  flex: none;
+  min-width: 0;
+}
+
+.search-file summary {
+  padding: 4px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
 .search-result {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
   border: 1px solid var(--line-subtle);
   background: var(--surface);
   border-radius: var(--radius-sm);
@@ -1203,7 +1270,7 @@ body.resizing-tree .content-grid {
   border-color: var(--accent-border);
 }
 
-.search-result.active {
+.search-result[aria-current] {
   background: var(--surface-active);
   border-color: var(--accent-border);
 }
@@ -1226,7 +1293,7 @@ body.resizing-tree .content-grid {
 }
 
 .search-result strong {
-  display: block;
+  flex: none;
   font-size: 11.5px;
   font-family: var(--font-mono);
   color: var(--accent-dark);
@@ -1234,8 +1301,7 @@ body.resizing-tree .content-grid {
 }
 
 .search-result span {
-  display: block;
-  margin-top: 3px;
+  min-width: 0;
   color: var(--muted);
   font-size: 11.5px;
   font-family: var(--font-mono);
@@ -1245,6 +1311,7 @@ body.resizing-tree .content-grid {
 }
 
 .file-tree {
+  grid-row: 4;
   margin-top: 8px;
   font-size: 12.5px;
   line-height: 1.35;
@@ -1489,6 +1556,11 @@ body.resizing-tree .content-grid {
   color: var(--text);
 }
 
+.editor-tab:focus-visible,
+.editor-tab-close:focus-visible {
+  outline-offset: -2px;
+}
+
 .editor-tab.active {
   background: var(--editor-header-bg);
   color: var(--text);
@@ -1496,6 +1568,7 @@ body.resizing-tree .content-grid {
   font-weight: 600;
 }
 
+.editor-tab[data-ambiguous] { max-width: none; }
 .editor-tab-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1610,6 +1683,26 @@ body.resizing-tree .content-grid {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+
+.editor-actions [hidden], #editorCompare [hidden] { display: none; }
+.editor-menu { position: relative; }
+.editor-menu > summary { cursor: pointer; list-style: none; }
+.editor-menu > summary::after { content: '▾'; margin-left: 4px; }
+.editor-menu-body {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 12;
+  min-width: max-content;
+  display: grid;
+  gap: 4px;
+  padding: 7px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+.editor-menu-body .editor-btn { justify-content: flex-start; }
+.editor-menu-body label { padding: 4px 8px; color: var(--text); }
 
 .editor-divider {
   width: 1px;

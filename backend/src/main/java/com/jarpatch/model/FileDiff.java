@@ -1,5 +1,7 @@
 package com.jarpatch.model;
 
+import java.util.List;
+
 /**
  * 单个可编辑文件的可靠基线差异。
  * <p>
@@ -10,6 +12,21 @@ package com.jarpatch.model;
  * @author 黄杰
  */
 public class FileDiff {
+
+    /** 单个产物的包内路径、移除标记和编译输入摘要。 */
+    public record CompiledEntry(String path, boolean removed, String sourceHash) { }
+
+    private List<CompiledEntry> compiledEntries = List.of();
+
+    /** @return 与本文件关联的最近一次编译产物清单 */
+    public List<CompiledEntry> getCompiledEntries() {
+        return compiledEntries;
+    }
+
+    /** @param entries 最近提交的产物归属，不包含原始 class 字节 */
+    public void setCompiledEntries(List<CompiledEntry> entries) {
+        compiledEntries = entries;
+    }
 
     private String path;
     private String category;

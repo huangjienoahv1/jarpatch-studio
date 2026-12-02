@@ -80,6 +80,7 @@ public class DiffService {
         fileChangeRepository.findPaths(project.getId()).stream()
                 .filter(NestedXmlService::isEntryPath).forEach(paths::add);
 
+        var entries = compiledArtifactRepository.entriesBySource(project.getId());
         List<FileDiff> sourceDiffs = new ArrayList<>();
         List<FileDiff> resourceDiffs = new ArrayList<>();
         for (String path : paths) {
@@ -88,6 +89,7 @@ public class DiffService {
                 continue;
             }
             if (CATEGORY_SOURCE.equals(fileDiff.getCategory())) {
+                fileDiff.setCompiledEntries(entries.getOrDefault(path, List.of()));
                 sourceDiffs.add(fileDiff);
             } else {
                 resourceDiffs.add(fileDiff);

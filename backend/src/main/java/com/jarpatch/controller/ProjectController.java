@@ -270,6 +270,17 @@ public class ProjectController {
     }
 
     /**
+     * 获取快速打开面板的候选文件。
+     * @param projectId 项目 ID
+     * @return 文件路径、类型与无法读取的子包
+     * @throws IOException 遍历目录失败时抛出
+     */
+    @GetMapping("/{projectId}/files/index")
+    public ApiResponse<FileTreeService.OpenFileIndex> openFileIndex(@PathVariable("projectId") String projectId) throws IOException {
+        return ApiResponse.success(fileTreeService.openFileIndex(requireProject(projectId)));
+    }
+
+    /**
      * 按前端目录展开动作查询一个目录的直接子节点。
      *
      * @param projectId 项目 ID
@@ -282,6 +293,20 @@ public class ProjectController {
                                                     @RequestParam("path") String path) throws IOException {
         ProjectRecord project = requireProject(projectId);
         return ApiResponse.success(fileTreeService.loadChildren(project, path));
+    }
+
+    /**
+     * 读取指定文件的导入基线，供编辑器对比未保存的草稿。
+     * @param projectId 项目 ID
+     * @param path 工作区文件路径
+     * @param encoding 编辑器当前编码
+     * @return 基线文本视图，新增文件返回空数据
+     * @throws IOException 读取原件失败时抛出
+     */
+    @GetMapping("/{projectId}/files/baseline")
+    public ApiResponse<FileContentView> baseline(@PathVariable("projectId") String projectId,
+            @RequestParam("path") String path, @RequestParam("encoding") String encoding) throws IOException {
+        return ApiResponse.success(fileContentService.readEditorBaseline(requireProject(projectId), path, encoding));
     }
 
     /**

@@ -1,0 +1,42 @@
+import { format } from 'prettier/standalone';
+import java from 'prettier-plugin-java';
+import xml from '@prettier/plugin-xml';
+import { applyEdits, format as formatJson, parseTree, printParseErrorCode } from 'jsonc-parser';
+
+// JSON 只替换空白，保留大整数、字符串转义、重复键及原始键顺序。
+function formatJsonDocument(source, options) {
+  const errors = [];
+  parseTree(source, errors, { disallowComments: true });
+  if (errors.length) {
+    const { error, offset } = errors[0];
+    const line = source.slice(0, offset).split(/\r\n?|\n/).length;
+    throw new Error('JSON 第 ' + line + ' 行：' + printParseErrorCode(error));
+  }
+  return applyEdits(source, formatJson(source, undefined, options));
+}
+
+self.onmessage = async ({ data }) => {
+  try {
+    const { source, language, tabSize, insertSpaces, eol } = data;
+    let formatted;
+    if (language === 'json') {
+      formatted = formatJsonDocument(source, { tabSize, insertSpaces, eol });
+    } else {
+      const options = {
+        tabWidth: tabSize, useTabs: !insertSpaces, endOfLine: eol === '\r\n' ? 'crlf' : 'lf'
+      };
+      if (language === 'java') {
+        formatted = await format(source, { ...options, parser: 'java', plugins: [java] });
+      } else if (language === 'xml') {
+        // xml:space 具有继承语义，出现 preserve 的文档采用严格空白模式。
+        const whitespace = /\bxml:space\s*=\s*(['"])preserve\1/.test(source) ? 'strict' : 'preserve';
+        formatted = await format(source, { ...options, parser: 'xml', plugins: [xml], xmlWhitespaceSensitivity: whitespace });
+      } else {
+        throw new Error('当前文件类型没有格式化器');
+      }
+    }
+    self.postMessage({ formatted });
+  } catch (error) {
+    self.postMessage({ error: error.message || String(error) });
+  }
+};

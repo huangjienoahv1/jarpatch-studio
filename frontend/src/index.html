@@ -562,9 +562,9 @@
                   <td>显式触发一次 AI 行内补全（返回后按 <kbd>Tab</kbd> 接受）</td>
                 </tr>
                 <tr>
-                  <td><kbd>Enter</kbd></td>
-                  <td>文件树搜索框</td>
-                  <td>按关键词检索当前项目的文件名与文件内容</td>
+                  <td><kbd>Ctrl+Shift+F</kbd> / <kbd>⌘⇧F</kbd></td>
+                  <td>主工作台</td>
+                  <td>聚焦项目搜索框。输入关键词并按 Enter 搜索，按 ↓ 进入结果，用 ↑ / ↓ 浏览，按 Enter 跳到命中行或展开、折叠文件。</td>
                 </tr>
                 <tr>
                   <td><kbd>Ctrl+F</kbd> / <kbd>Ctrl+H</kbd></td>
@@ -637,7 +637,7 @@
             <li>程序先预解析包内的 <code>pom.xml</code> 与嵌套依赖。在「选择需要反编译的 Jar」弹窗中，可使用顶部搜索框按名称、路径或推荐原因实时筛选，通过「推荐选择 / 全选 / 清空」快速调整范围，右侧角标实时显示已选数量。</li>
             <li>点击「开始导入」执行解压和 CFR 分批反编译（自动跳过 <code>module-info.class</code>）。任务进行期间可随时点击任务栏的「取消任务」。</li>
           </ol>
-          <p><strong>左侧项目历史</strong>列出已导入的本地项目，支持输入关键词实时筛选。管理员点击删除按钮时，弹窗提供三选操作：<strong>仅删除历史</strong>（保留磁盘工作区，后续可在「扫描孤立工作区」处理）、<strong>预览并清理工作区后删除</strong>，或取消。存在运行中任务时不能删除项目历史。</p>
+          <p><strong>左侧项目历史</strong>可按包名、包类型、原包路径或工作区路径筛选。点击图钉可置顶常用项目，再次点击可取消。置顶设置按本机登录账号保存。同名记录会显示来源目录，多次导入同一路径时还会显示工作区名称。管理员点击删除按钮时，弹窗提供三选操作：<strong>仅删除历史</strong>（保留磁盘工作区，后续可在「扫描孤立工作区」处理）、<strong>预览并清理工作区后删除</strong>，或取消。存在运行中任务时不能删除项目历史。</p>
           <p class="help-note">多模块 Spring Boot 包的业务代码通常位于 <code>BOOT-INF/lib/*.jar</code>（War 包在 <code>WEB-INF/lib/*.jar</code>）。只改主包配置时可缩小反编译勾选范围以加快导入；若找不到某业务模块源码，检查导入时是否勾选了对应嵌套 Jar。</p>
         </section>
 
@@ -647,15 +647,17 @@
             <dt>文件树（sources 与 extracted）</dt>
             <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>。在 <code>extracted</code> 展开子包可打开其中的 XML。未签名子包的 XML 保存后可直接导出主包，已签名子包的 XML 仅可查看。点击工具栏「替换子包」并选择本地 JAR，程序会定位唯一同名的子包供确认。遇到文件名不同或多个同名子包时，可从文件树点击目标子包旁的「替换」。确认替换后再导出主包。</dd>
             <dt>文件树效率工具与搜索</dt>
-            <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果自动高亮关键字，点 <code>×</code> 可清空搜索返回完整文件树。</dd>
+            <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果按文件分组并高亮关键词。点击文件路径可折叠该组，点击行号或预览可打开对应位置。点 <code>×</code> 可清空搜索返回完整文件树。</dd>
             <dt>多文件标签栏与路径复制</dt>
-            <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点；点击「全部保存并编译」可一起保存。编译失败时点击「编译问题」中的条目可定位到源码行。路径面包屑旁提供「复制当前文件相对路径」按钮。</dd>
+            <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点；点击「全部保存并编译」可一起保存。编译失败时点击「编译问题」中的条目可定位到源码行。重名标签会显示归属包和必要的目录。焦点在标签上时，用左右方向键切换文件，Home / End 跳到首尾。需要找回手动关闭的文件时，在「查看 → 最近关闭的标签」按文件名或路径筛选，或按 Ctrl+Shift+T（macOS 为 ⌘⇧T）直接打开上一个。重新打开会读取磁盘内容并恢复上次的阅读位置。点击路径旁的定位按钮可在文件树中选中当前文件，旁边的复制按钮可复制相对路径。</dd>
+            <dt>换行和字号</dt>
+            <dd>在「查看」菜单调整字号，或按 <kbd>Alt+Z</kbd> 切换视觉换行。主编辑器和中文预览沿用同一组本机设置。</dd>
             <dt>编码切换与保存</dt>
             <dd>文件编码选择器位于<strong>窗口右下角 IDE 状态栏</strong>。Java 源码固定按 <code>UTF-8</code> 保存与编译；无 BOM 的资源文件出现乱码时，可显式切换为 <code>GBK</code>、<code>GB18030</code>、<code>UTF-16LE/BE</code> 重新打开。按 <kbd>Ctrl+S</kbd>（macOS 为 <kbd>⌘S</kbd>）或点「保存」写入工作区，保留原有 BOM 与换行符，且外部内容变更时会阻止误覆盖。</dd>
             <dt>中文显示与中文预览（Unicode 转义解码）</dt>
             <dd>新导入项目及运行时在线反编译得到的 Java 源码会自动按 Java 词法规则还原安全可读的中文，打开即可直接编辑且差异对比保持干净。查看历史已导入项目或资源文件中残留的 <code>\u7535\u5b50</code> 转义时，可点击工具栏「中文预览」打开只读 Monaco 预览视图（保留语法高亮、折叠、主题联动与「上一处 / 下一处」定位）；针对历史项目的 <code>.java</code> 文件，可在预览栏点击「转为中文并编辑」一键还原到主编辑器并支持 <kbd>Ctrl+Z</kbd> 撤回（<code>.properties</code> 等资源文件仅支持只读预览，避免改变原有编码格式）。</dd>
             <dt>Java 代码智能与 AI 辅助</dt>
-            <dd>在「开发能力」启用 Eclipse JDT LS 后，支持补全、悬浮文档、跳转定义、实时诊断波浪线，以及工具栏的「快速修复」和「整理 import」。启用 AI 代码助手后，可按 <kbd>Alt+\</kbd> 或点「AI 补全」触发一次行内建议，或打开「AI 助手」执行解释、按诊断修复与按要求重构；AI 解释仅只读展示，代码改动必须先在预览区核对后手动点击「应用修改」再保存。</dd>
+            <dd>在「开发能力」启用 Eclipse JDT LS 后，支持补全、悬浮文档、跳转定义、实时诊断波浪线，以及「代码操作」菜单中的「快速修复」和「整理 import」。启用 AI 代码助手后，可按 <kbd>Alt+\</kbd> 或点「AI 补全」触发一次行内建议，或打开「AI 助手」执行解释、按诊断修复与按要求重构；AI 解释仅只读展示，代码改动必须先在预览区核对后手动点击「应用修改」再保存。</dd>
           </dl>
         </section>
 
@@ -1271,7 +1273,7 @@
             </div>
             <div class="sidebar-filter-wrap">
               <svg class="search-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-              <input id="projectSearchInput" type="search" placeholder="筛选历史项目...">
+              <input id="projectSearchInput" type="search" aria-label="按包名、类型或路径筛选历史项目" placeholder="按包名、类型或路径筛选">
             </div>
             <div id="projectList" class="project-list"></div>
           </section>
@@ -1426,6 +1428,7 @@
             <div class="panel-header-row tree-panel-header">
               <div class="section-header">文件浏览器</div>
               <div class="tree-header-actions">
+                <button id="openFilePickerBtn" class="tool-btn" type="button" title="快速打开（Ctrl+P / ⌘P）">快速打开</button>
                 <button id="compactFoldersBtn" class="mini-icon-btn active" type="button" aria-pressed="true" title="合并单子目录包路径（如 com.example）" aria-label="切换包路径合并">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h6l2 2h8v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M9 14h6"/></svg>
                 </button>
@@ -1437,7 +1440,7 @@
             <div class="search-bar">
               <div class="search-input-wrap">
                 <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                <input id="searchInput" type="search" placeholder="搜索文件名或内容（Enter）">
+                <input id="searchInput" type="search" aria-label="搜索项目文件名或内容" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" title="项目搜索（Ctrl+Shift+F / ⌘⇧F）" placeholder="搜索文件名或内容（Enter）">
                 <button id="clearSearchBtn" class="search-clear-btn" type="button" aria-label="清空搜索结果" title="清空搜索" hidden>
                   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
                 </button>
@@ -1458,21 +1461,49 @@
                 <div id="editorBreadcrumb" class="editor-breadcrumb">
                   <span id="activeFileName" class="active-file">未选择文件</span>
                 </div>
+                <button id="navBackBtn" class="mini-icon-btn" disabled type="button" aria-label="后退" title="后退（Alt+←）">←</button>
+                <button id="navForwardBtn" class="mini-icon-btn" disabled type="button" aria-label="前进" title="前进（Alt+→）">→</button>
+                <button id="revealFileBtn" class="mini-icon-btn" type="button" disabled title="在文件树中定位当前文件" aria-label="在文件树中定位当前文件">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m6 6h4M12 18v4M2 12h4"/></svg>
+                </button>
                 <button id="copyFilePathBtn" class="mini-icon-btn" type="button" title="复制当前文件相对路径" aria-label="复制当前文件相对路径" hidden>
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
                 <div id="activeFileKind" class="file-kind">可编辑 Java 与文本资源</div>
               </div>
               <div class="editor-actions">
+                <details id="javaActions" class="editor-menu" hidden>
+                  <summary class="editor-btn">代码操作</summary>
+                  <div class="editor-menu-body">
+                <button id="methodOutlineBtn" class="editor-btn" type="button" disabled title="当前 Java 文件的方法（Ctrl+Shift+O）">方法大纲</button>
+                <button id="referencesBtn" class="editor-btn" type="button" disabled>查找引用</button>
+                <button id="implementationsBtn" class="editor-btn" type="button" disabled>查找实现</button>
                 <button id="quickFixBtn" class="editor-btn" type="button" disabled title="打开 Java 快速修复菜单">快速修复</button>
                 <button id="organizeImportsBtn" class="editor-btn" type="button" disabled title="使用 JDT LS 自动整理 import">整理 import</button>
+                  </div>
+                </details>
+                <details id="aiActions" class="editor-menu" hidden>
+                  <summary class="editor-btn">AI 助手</summary>
+                  <div class="editor-menu-body">
                 <button id="aiInlineBtn" class="editor-btn" type="button" disabled title="显式触发一次 AI 行内补全（Alt+\）">AI 补全</button>
-                <button id="aiAssistantBtn" class="editor-btn" type="button" disabled title="解释、修复或重构当前选区或文件">AI 助手</button>
-                <span class="editor-divider" aria-hidden="true"></span>
-                <button id="findInEditorBtn" class="editor-btn" type="button" disabled title="在当前文件中搜索（Ctrl+F / ⌘F）">搜索</button>
+                <button id="aiAssistantBtn" class="editor-btn" type="button" disabled title="解释、修复或重构当前选区或文件">解释、修复或重构</button>
+                  </div>
+                </details>
+                <details class="editor-menu">
+                  <summary class="editor-btn">查看</summary>
+                  <div class="editor-menu-body">
+                    <label><input id="wrapCode" type="checkbox"> 自动换行（Alt+Z）</label>
+                    <label>代码字号 <select id="codeFontSize" aria-label="代码字号"></select></label>
+                <button id="recentTabsBtn" class="editor-btn" type="button" disabled title="查看最近关闭的文件；Ctrl+Shift+T / ⌘⇧T 直接重新打开上一个">最近关闭的标签…</button>
+                <button id="fileBaselineBtn" class="editor-btn" type="button" disabled>文件改动</button>
                 <button id="unicodePreviewBtn" class="editor-btn" type="button" aria-pressed="false" disabled title="只读预览中文 Unicode 转义字符">
                   <span class="btn-label">中文预览</span>
                 </button>
+                  </div>
+                </details>
+                <button id="formatDocumentBtn" class="editor-btn" type="button" disabled title="格式化当前 Java、XML 或 JSON 文件（Shift+Alt+F）">格式化</button>
+                <button id="findInEditorBtn" class="editor-btn" type="button" disabled title="在当前文件中搜索（Ctrl+F / ⌘F）">搜索</button>
+                <button id="saveAllBtn" hidden class="editor-btn" type="button" disabled title="保存全部草稿（Ctrl+Alt+S）">全部保存</button>
                 <button id="saveBtn" class="editor-btn editor-save-btn" type="button" disabled title="保存当前文件（Ctrl+S）">
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
                   <span class="btn-label">保存</span>
@@ -1584,6 +1615,26 @@
   <script src="api-client.js"></script>
   <script src="ui-dialogs.js"></script>
   <script src="auth-renderer.js"></script>
+  <dialog id="editorCompare" class="editor-work-dialog" aria-labelledby="editorCompareTitle">
+    <h3 id="editorCompareTitle"></h3>
+    <div id="editorCompareLabels" class="diff-side-labels"></div>
+    <div id="editorCompareHost" class="editor-work-diff"></div>
+    <form method="dialog">
+      <button class="tool-btn" id="copyConflictDraft" type="button" hidden>复制草稿</button>
+      <button class="tool-btn" id="keepCurrent" value="disk" hidden>保留磁盘版本</button>
+      <button class="tool-btn" id="useDraft" value="draft" hidden>恢复草稿</button>
+      <button class="tool-btn" id="closeEditorCompare" value="close">关闭</button>
+    </form>
+  </dialog>
+  <dialog id="editorPicker" class="editor-work-dialog" aria-labelledby="editorPickerTitle">
+    <h3 id="editorPickerTitle"></h3>
+    <input id="editorPickerQuery" aria-label="筛选文件或位置" placeholder="输入类名、文件名或路径" autocomplete="off">
+    <select id="editorPickerList" size="12" aria-label="匹配的位置"></select>
+    <p id="editorPickerStatus" role="status"></p>
+    <form method="dialog"><button class="tool-btn">关闭</button></form>
+  </dialog>
+  <script src="editor-session.js"></script>
+  <script src="editor-workspace.js"></script>
   <script src="renderer.js"></script>
   <script src="runtime-analysis-renderer.js"></script>
   <script src="runtime-integrations-renderer.js"></script>

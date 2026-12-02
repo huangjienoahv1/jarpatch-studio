@@ -27,9 +27,9 @@ async function buildEditor() {
     legalComments: 'none'
   });
   await esbuild.build({
-    entryPoints: [path.join(sourceRoot, 'editor-worker.js')],
+    entryPoints: ['editor-worker.js', 'format-worker.js'].map(name => path.join(sourceRoot, name)),
     bundle: true,
-    outfile: path.join(outputRoot, 'editor-worker.js'),
+    outdir: outputRoot,
     format: 'iife',
     platform: 'browser',
     target: [browserTarget],

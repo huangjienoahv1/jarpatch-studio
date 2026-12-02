@@ -18,9 +18,13 @@
     "dist:linux": "npm run editor:build && electron-builder --linux AppImage tar.gz"
   },
   "devDependencies": {
+    "@prettier/plugin-xml": "3.4.2",
     "electron": "43.7.7",
     "electron-builder": "26.15.3",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "jsonc-parser": "3.3.1",
+    "prettier": "3.10.1",
+    "prettier-plugin-java": "2.8.1"
   },
   "build": {
     "appId": "com.jarpatch.studio",

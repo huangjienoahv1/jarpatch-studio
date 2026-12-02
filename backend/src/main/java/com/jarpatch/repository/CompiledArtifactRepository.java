@@ -1,9 +1,11 @@
 package com.jarpatch.repository;
 
+import com.jarpatch.model.FileDiff.CompiledEntry;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +74,11 @@ public class CompiledArtifactRepository {
     @Transactional
     public void addPatchArtifacts(String projectId, List<String> artifactPaths, String createdAt) {
         for (String path : artifactPaths) {
+            // 独立补丁覆盖任一内部类后，旧编译已无法证明整组产物仍对应原源码。
+            jdbcTemplate.update("""
+                    UPDATE source_artifacts SET source_hash = NULL WHERE project_id = ? AND source_path IN
+                    (SELECT source_path FROM source_artifacts WHERE project_id = ? AND artifact_path = ?)
+                    """, projectId, projectId, path);
             jdbcTemplate.update("DELETE FROM source_artifacts WHERE project_id = ? AND artifact_path = ?", projectId, path);
             jdbcTemplate.update("""
                     INSERT INTO patch_artifacts (project_id, artifact_path, created_at) VALUES (?, ?, ?)
@@ -92,6 +99,35 @@ public class CompiledArtifactRepository {
                     rs.getBytes("original_bytes"), rs.getString("output_hash")));
         }, projectId);
         return rows;
+    }
+
+    /**
+     * 读取差异面板所需的产物元数据，不加载 class 备份。
+     * @param projectId 项目 ID
+     * @return 按源码路径分组、按归档条目排序的编译记录
+     */
+    public Map<String, List<CompiledEntry>> entriesBySource(String projectId) {
+        Map<String, List<CompiledEntry>> entries = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+                SELECT source_path, artifact_path, output_hash, source_hash FROM source_artifacts
+                WHERE project_id = ? ORDER BY source_path, artifact_path
+                """, rs -> {
+            entries.computeIfAbsent(rs.getString("source_path"), key -> new ArrayList<>())
+                    .add(new CompiledEntry(rs.getString("artifact_path"), rs.getString("output_hash") == null,
+                            rs.getString("source_hash")));
+        }, projectId);
+        return entries;
+    }
+
+    /**
+     * 在编译成功提交事务中关联暂存输入的精确摘要。
+     * @param projectId 项目 ID
+     * @param hashes 本轮编译的源码路径与输入摘要
+     */
+    public void recordInputHashes(String projectId, Map<String, String> hashes) {
+        hashes.forEach((source, hash) -> jdbcTemplate.update("""
+                UPDATE source_artifacts SET source_hash = ? WHERE project_id = ? AND source_path = ?
+                """, hash, projectId, source));
     }
 
     /** 导出校验只需摘要，空摘要表示导出包应缺少该条目。 */

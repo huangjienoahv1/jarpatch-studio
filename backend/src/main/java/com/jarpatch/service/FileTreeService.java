@@ -25,6 +25,50 @@ import java.util.stream.Stream;
 @Service
 public class FileTreeService {
 
+    /** 快速打开候选，保留完整归属路径以区分同名类。 */
+    public record OpenFile(String path, String kind) { }
+
+    /** 文件索引及局部读取失败的子包列表。 */
+    public record OpenFileIndex(List<OpenFile> files, List<String> warnings) { }
+
+    /**
+     * 遍历源码和资源目录，只扫描文件名称与子包条目目录。
+     * @param project 当前项目
+     * @return 文件候选和未能索引的子包说明
+     * @throws IOException 遍历项目目录失败时抛出
+     */
+    public OpenFileIndex openFileIndex(ProjectRecord project) throws IOException {
+        List<OpenFile> files = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        Path extracted = workspaceService.extractedDir(project);
+        for (Path root : List.of(workspaceService.sourceDir(project), extracted)) {
+            if (Files.notExists(root)) {
+                continue;
+            }
+            try (Stream<Path> paths = Files.walk(root)) {
+                var iterator = paths.filter(Files::isRegularFile).iterator();
+                while (iterator.hasNext()) {
+                    Path file = iterator.next();
+                    String path = workspaceService.projectRoot(project).relativize(file).toString().replace('\\', '/');
+                    FileKind kind = fileKindService.detect(file);
+                    if (kind.isEditable()) {
+                        files.add(new OpenFile(path, kind.getCode()));
+                    } else if (root.equals(extracted) && nestedXmlService.isArchive(file)) {
+                        try {
+                            for (FileNode node : nestedXmlService.list(root, file)) {
+                                files.add(new OpenFile(node.getPath(), node.getKind()));
+                            }
+                        } catch (IOException | IllegalArgumentException error) {
+                            warnings.add(path + " · " + error.getMessage());
+                        }
+                    }
+                }
+            }
+        }
+        files.sort(Comparator.comparing(OpenFile::path));
+        return new OpenFileIndex(files, warnings);
+    }
+
     private final WorkspaceService workspaceService;
     private final FileKindService fileKindService;
     private final NestedXmlService nestedXmlService;

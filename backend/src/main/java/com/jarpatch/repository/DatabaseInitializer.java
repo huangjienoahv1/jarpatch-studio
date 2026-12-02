@@ -40,6 +40,7 @@ public class DatabaseInitializer {
     private static final int MIGRATION_PATCH_ARTIFACTS = 8;
 
     private static final int MIGRATION_SOURCE_ARTIFACTS = 9;
+    private static final int MIGRATION_COMPILE_INPUT_HASH = 10;
 
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
@@ -92,6 +93,8 @@ public class DatabaseInitializer {
                 this::createUserAuthManagementSchema);
         applyMigration(MIGRATION_PATCH_ARTIFACTS, "patch_artifacts", this::createPatchArtifactSchema);
         applyMigration(MIGRATION_SOURCE_ARTIFACTS, "source_artifacts", this::createSourceArtifactSchema);
+        applyMigration(MIGRATION_COMPILE_INPUT_HASH, "compile_input_hash",
+                () -> jdbcTemplate.execute("ALTER TABLE source_artifacts ADD COLUMN source_hash TEXT"));
     }
 
     /** 保存每个源码的产物归属、覆盖前字节和最后提交摘要；空摘要表示该条目已删除。 */

@@ -50,6 +50,7 @@ public class CompileService {
     private static final String NESTED_JAR_SOURCE_MARKER = "." + JarPatchConstants.JAR_EXTENSION
             + JarPatchConstants.ZIP_SEPARATOR;
     private static final String COMPILE_STAGING_PREFIX = ".staging-";
+    private static final String INPUT_DIR = "inputs";
     private static final String OUTPUT_DIR = "outputs";
     private static final String BACKUP_DIR = "backup";
     private static final String RECOVERY_DIR = "recovery";
@@ -133,6 +134,35 @@ public class CompileService {
     }
 
     /**
+     * 在项目锁内冻结单轮 javac 输入，让记录的摘要与初编和修复重试使用的源码一致。
+     * @param project 当前项目
+     * @param paths 已登记的源码路径
+     * @param inputRoot 当前编译任务的暂存目录，随任务清理
+     * @return 原始输入字节的 SHA-256，成功提交时持久化
+     * @throws IOException 复制源码失败时抛出
+     */
+    private Map<String, String> snapshotCompileInputs(ProjectRecord project, List<String> paths, Path inputRoot)
+            throws IOException {
+        Map<String, String> hashes = new LinkedHashMap<>();
+        for (String path : paths) {
+            if (!path.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX)) {
+                throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
+            }
+            String relative = path.substring(JarPatchConstants.TREE_SOURCE_PREFIX.length());
+            Path source = workspaceService.resolveSource(project, relative);
+            Path target = inputRoot.resolve(relative).normalize();
+            if (!target.startsWith(inputRoot)) {
+                throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
+            }
+            byte[] input = Files.readAllBytes(source);
+            Files.createDirectories(target.getParent());
+            Files.write(target, input);
+            hashes.put(path, FileContentService.sha256(input));
+        }
+        return hashes;
+    }
+
+    /**
      * 编译已修改 Java 文件并提交 class。
      *
      * @param project 项目记录
@@ -199,6 +229,8 @@ public class CompileService {
             }
 
             compileRunDir = createCompileRunDirectory(project);
+            Path inputRoot = compileRunDir.resolve(INPUT_DIR);
+            Map<String, String> inputHashes = snapshotCompileInputs(project, javaPaths, inputRoot);
             Map<String, List<String>> pathsByTarget = groupJavaPathsByTarget(javaPaths);
             Map<String, Path> compiledOutputs = new LinkedHashMap<>();
             StringBuilder processOutput = new StringBuilder();
@@ -217,7 +249,7 @@ public class CompileService {
             if (canCompileTogether(pathsByTarget, targetReleases)) {
                 taskService.running(task, PROGRESS_COMPILE_TARGETS, MESSAGE_COMPILE_JOINT);
                 Path joint = compileRunDir.resolve(JOINT_DIR);
-                CompiledTarget compiled = compileSources(project, task, pathsByTarget, compilerInfo.getJavacPath(),
+                CompiledTarget compiled = compileSources(project, task, inputRoot, pathsByTarget, compilerInfo.getJavacPath(),
                         targetReleases.values().iterator().next(), classpath, joint.resolve(OUTPUT_DIR),
                         joint.resolve(RECOVERY_DIR));
                 processOutput.append(compiled.message());
@@ -227,7 +259,7 @@ public class CompileService {
                     taskService.ensureNotCancelled(task.getId());
                     String target = entry.getKey();
                     String directoryName = compileArtifactCommitter.safeTargetName(target);
-                    CompiledTarget compiled = compileSources(project, task, Map.of(target, entry.getValue()),
+                    CompiledTarget compiled = compileSources(project, task, inputRoot, Map.of(target, entry.getValue()),
                             compilerInfo.getJavacPath(), targetReleases.get(target), classpath,
                             compileRunDir.resolve(OUTPUT_DIR).resolve(directoryName),
                             compileRunDir.resolve(RECOVERY_DIR).resolve(directoryName));
@@ -253,6 +285,7 @@ public class CompileService {
             transaction.executeWithoutResult(status -> {
                 taskService.ensureNotCancelled(task.getId());
                 compiledArtifactRepository.updateSourceArtifacts(project.getId(), javaPaths, plan.changes());
+                compiledArtifactRepository.recordInputHashes(project.getId(), inputHashes);
                 compiledArtifactRepository.replaceProjectArtifacts(project.getId(), compiledArtifacts, clockService.now());
                 taskService.success(task, MESSAGE_COMPILE_SUCCESS);
             });
@@ -317,6 +350,7 @@ public class CompileService {
      *
      * @param project 当前项目
      * @param task 编译任务，接收修复行号并提供取消检查
+     * @param inputRoot 本次编译的不可变输入目录
      * @param pathsByTarget 原归档目标和源码路径
      * @param javac 已选定的编译器
      * @param release 原 class 的 Java 版本
@@ -327,7 +361,7 @@ public class CompileService {
      * @throws IOException 源码、编译进程或 staging 无法访问
      * @throws InterruptedException 等待 javac 时被中断
      */
-    private CompiledTarget compileSources(ProjectRecord project, TaskRecord task, Map<String, List<String>> pathsByTarget,
+    private CompiledTarget compileSources(ProjectRecord project, TaskRecord task, Path inputRoot, Map<String, List<String>> pathsByTarget,
                                           Path javac, int release, String classpath, Path output, Path recoveryDir)
             throws IOException, InterruptedException {
         Map<String, Map<String, Path>> targetSources = new LinkedHashMap<>();
@@ -339,7 +373,7 @@ public class CompileService {
                     throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
                 }
                 String relativePath = javaPath.substring(JarPatchConstants.TREE_SOURCE_PREFIX.length());
-                group.put(javaPath, workspaceService.resolveSource(project, relativePath));
+                group.put(javaPath, inputRoot.resolve(relativePath));
             }
             targetSources.put(target.getKey(), group);
             sources.putAll(group);

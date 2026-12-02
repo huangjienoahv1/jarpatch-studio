@@ -41,6 +41,14 @@ import java.util.Map;
 @Service
 public class FileContentService {
 
+    /** 编辑器提交的预期哈希与磁盘版本不符，供控制器返回可恢复的版本冲突。 */
+    public static final class FileVersionConflictException extends IllegalStateException {
+        /** 创建文件保存冲突异常，沿用原有用户提示。 */
+        private FileVersionConflictException() {
+            super(JarPatchConstants.MESSAGE_FILE_CHANGED_EXTERNALLY);
+        }
+    }
+
     private static final byte[] UTF_8_BOM = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
     private static final byte[] UTF_16_LE_BOM = {(byte) 0xFF, (byte) 0xFE};
     private static final byte[] UTF_16_BE_BOM = {(byte) 0xFE, (byte) 0xFF};
@@ -197,6 +205,32 @@ public class FileContentService {
     }
 
     /**
+     * 按编辑器的文件范围、大小限制和显示编码读取固定导入基线。
+     * @param project 当前项目
+     * @param path 文件树路径
+     * @param encoding 当前文件编码
+     * @return 基线内容，导入时不存在的文件返回 null
+     * @throws IOException 文件读取失败时抛出
+     */
+    public FileContentView readEditorBaseline(ProjectRecord project, String path, String encoding) throws IOException {
+        String charset = normalizeEncoding(encoding);
+        if (NestedXmlService.isEntryPath(path)) {
+            return readNestedBaseline(project, path, charset);
+        }
+        resolveEditablePath(project, path);
+        Path baseline = workspaceService.resolveBaseline(project, path);
+        if (!Files.isRegularFile(baseline)) {
+            return null;
+        }
+        Path realBaseline = baseline.toRealPath();
+        if (!realBaseline.startsWith(workspaceService.baselineDir(project).toRealPath())) {
+            throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_OUT_OF_WORKSPACE);
+        }
+        ensureWithinEditableLimit(project, Files.size(realBaseline));
+        return toView(readSnapshot(realBaseline, charset, true), false);
+    }
+
+    /**
      * 读取服务内部已确认安全的基线或工作区文本路径。
      *
      * @param path 文本文件路径
@@ -297,7 +331,7 @@ public class FileContentService {
         TextSnapshot original = readSnapshot(path, selectedEncoding,
                 kind == FileKind.JAVA || encoding != null && !encoding.isBlank());
         if (expectedHash == null || !expectedHash.equals(original.hash)) {
-            throw new IllegalStateException(JarPatchConstants.MESSAGE_FILE_CHANGED_EXTERNALLY);
+            throw new FileVersionConflictException();
         }
         byte[] updatedBytes = encode(content == null ? JarPatchConstants.EMPTY_TEXT : content, original);
         ensureWithinEditableLimit(project, updatedBytes.length);
@@ -394,7 +428,7 @@ public class FileContentService {
                 : projectSettingsService.defaultEncoding(project.getId());
         TextSnapshot original = readSnapshot(entry.bytes(), selected, explicitEncoding);
         if (!original.hash.equals(expectedHash)) {
-            throw new IllegalStateException(JarPatchConstants.MESSAGE_FILE_CHANGED_EXTERNALLY);
+            throw new FileVersionConflictException();
         }
         byte[] bytes = encode(content == null ? JarPatchConstants.EMPTY_TEXT : content, original);
         ensureWithinEditableLimit(project, bytes.length);
