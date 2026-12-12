@@ -2,13 +2,14 @@ package com.jarpatch.service;
 
 import com.jarpatch.common.FileKind;
 import com.jarpatch.common.JarPatchConstants;
+import com.jarpatch.common.SearchMode;
 import com.jarpatch.model.ProjectRecord;
 import com.jarpatch.model.SearchResult;
 import com.jarpatch.repository.FileChangeRepository;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +17,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -43,6 +47,20 @@ public class SearchService {
     private static final int UTF_16_LE_BOM_SECOND = 0xFE;
     private static final int UTF_16_BE_BOM_FIRST = 0xFE;
     private static final int UTF_16_BE_BOM_SECOND = 0xFF;
+    private static final String UTF_8_BOM_MARKER = "\uFEFF";
+    private static final int PREVIEW_LEADING_CHARS = 12;
+    private static final String PREVIEW_ELLIPSIS = "…";
+
+    /**
+     * 单次工作区扫描共用的搜索条件，避免逐行重新编译匹配规则。
+     *
+     * @param keyword 字面量关键词的匹配规则
+     * @param mode 匹配范围
+     * @param pathContains 使用正斜杠的小写路径片段
+     * @author 黄杰
+     */
+    private record Query(Pattern keyword, SearchMode mode, String pathContains) {
+    }
 
     /**
      * 创建项目文件搜索服务。
@@ -74,17 +92,37 @@ public class SearchService {
      * @throws IOException 读取工作区失败时抛出
      */
     public List<SearchResult> search(ProjectRecord project, String keyword) throws IOException {
+        return search(project, keyword, SearchMode.ALL, JarPatchConstants.EMPTY_TEXT, true);
+    }
+
+    /**
+     * 按相对路径、匹配范围和大小写选项搜索，文件名和正文分别计入同一结果上限。
+     *
+     * @param project 当前项目
+     * @param keyword 字面量关键词
+     * @param mode 匹配文件名、正文或两者
+     * @param pathContains 路径片段，仅参与字符串比较，不用于构造磁盘路径
+     * @param caseSensitive 关键词是否区分大小写
+     * @return 按工作区扫描顺序收集的命中项
+     * @throws IOException 读取工作区失败时抛出
+     */
+    public List<SearchResult> search(ProjectRecord project, String keyword, SearchMode mode,
+                                     String pathContains, boolean caseSensitive) throws IOException {
         if (keyword == null || keyword.trim().isEmpty()) {
             throw new IllegalArgumentException(JarPatchConstants.MESSAGE_SEARCH_KEYWORD_EMPTY);
         }
+        int flags = caseSensitive ? Pattern.LITERAL : Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
+        Query query = new Query(Pattern.compile(keyword.trim(), flags), mode,
+                pathContains.trim().replace('\\', '/').toLowerCase(Locale.ROOT));
         List<SearchResult> results = new ArrayList<>();
-        long maxFileBytes = projectSettingsService.maxEditableFileBytes(project.getId());
-        String defaultEncoding = projectSettingsService.defaultEncoding(project.getId());
-        Map<String, String> fileEncodings = fileChangeRepository.findEncodings(project.getId());
+        boolean namesOnly = mode == SearchMode.FILE_NAME;
+        long maxFileBytes = namesOnly ? 0 : projectSettingsService.maxEditableFileBytes(project.getId());
+        String defaultEncoding = namesOnly ? JarPatchConstants.UTF_8 : projectSettingsService.defaultEncoding(project.getId());
+        Map<String, String> fileEncodings = namesOnly ? Map.of() : fileChangeRepository.findEncodings(project.getId());
         searchRoot(workspaceService.sourceDir(project), JarPatchConstants.TREE_SOURCE_PREFIX,
-                keyword.trim(), maxFileBytes, defaultEncoding, fileEncodings, results);
+                query, maxFileBytes, defaultEncoding, fileEncodings, results);
         searchRoot(workspaceService.extractedDir(project), JarPatchConstants.TREE_EXTRACTED_PREFIX,
-                keyword.trim(), maxFileBytes, defaultEncoding, fileEncodings, results);
+                query, maxFileBytes, defaultEncoding, fileEncodings, results);
         return results;
     }
 
@@ -93,7 +131,7 @@ public class SearchService {
      *
      * @param root    根目录
      * @param prefix  文件树路径前缀
-     * @param keyword 搜索关键词
+     * @param query 搜索条件
      * @param maxFileBytes 允许搜索内容的最大文件字节数
      * @param defaultEncoding 项目默认编码
      * @param fileEncodings 已修改文件明确编码
@@ -102,7 +140,7 @@ public class SearchService {
      */
     private void searchRoot(Path root,
                             String prefix,
-                            String keyword,
+                            Query query,
                             long maxFileBytes,
                             String defaultEncoding,
                             Map<String, String> fileEncodings,
@@ -113,28 +151,29 @@ public class SearchService {
         try (Stream<Path> stream = Files.walk(root)) {
             var iterator = stream.filter(Files::isRegularFile).iterator();
             while (iterator.hasNext() && results.size() < JarPatchConstants.SEARCH_MAX_RESULTS) {
-                searchFile(root, prefix, iterator.next(), keyword, maxFileBytes,
+                searchFile(root, prefix, iterator.next(), query, maxFileBytes,
                         defaultEncoding, fileEncodings, results);
             }
         }
     }
 
     /**
-     * 搜索单个文件。
+     * 在读取正文前筛选路径。文件名命中时，综合搜索仍继续检查该文件正文。
      *
      * @param root    根目录
      * @param prefix  文件树路径前缀
      * @param file    文件路径
-     * @param keyword 搜索关键词
+     * @param query 搜索条件
      * @param maxFileBytes 允许搜索内容的最大文件字节数
      * @param defaultEncoding 项目默认编码
      * @param fileEncodings 已修改文件明确编码
      * @param results 搜索结果集合
+     * @throws IOException 读取文件失败时抛出
      */
     private void searchFile(Path root,
                             String prefix,
                             Path file,
-                            String keyword,
+                            Query query,
                             long maxFileBytes,
                             String defaultEncoding,
                             Map<String, String> fileEncodings,
@@ -147,43 +186,58 @@ public class SearchService {
             return;
         }
         String treePath = prefix + root.relativize(file).toString().replace('\\', '/');
-        if (file.getFileName().toString().contains(keyword)) {
-            results.add(new SearchResult(treePath, 1, file.getFileName().toString()));
+        if (!query.pathContains().isEmpty() && !treePath.toLowerCase(Locale.ROOT).contains(query.pathContains())) {
             return;
         }
-        if (Files.size(file) > maxFileBytes) {
+        String name = file.getFileName().toString();
+        if (query.mode() != SearchMode.CONTENT && query.keyword().matcher(name).find()) {
+            results.add(new SearchResult(treePath, 1, 1, name, true));
+        }
+        if (query.mode() == SearchMode.FILE_NAME || results.size() >= JarPatchConstants.SEARCH_MAX_RESULTS
+                || Files.size(file) > maxFileBytes) {
             return;
         }
-        searchFileContent(treePath, file, keyword,
+        searchFileContent(treePath, file, query.keyword(),
                 kind == FileKind.JAVA ? JarPatchConstants.UTF_8 : fileEncodings.getOrDefault(treePath, defaultEncoding), results);
     }
 
     /**
-     * 搜索文件内容。
+     * 每行返回首个匹配位置。预览优先使用已解码文本，直接搜索转义串时保留原文。
      *
      * @param treePath 文件树路径
      * @param file     文件路径
      * @param keyword  搜索关键词
      * @param encoding 文件级明确编码或项目默认编码
      * @param results  搜索结果集合
+     * @throws IOException 读取正文失败时抛出
      */
     private void searchFileContent(String treePath,
                                    Path file,
-                                   String keyword,
+                                   Pattern keyword,
                                    String encoding,
                                    List<SearchResult> results) throws IOException {
         Charset charset = detectCharset(file, encoding);
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
+            Matcher match = keyword.matcher(JarPatchConstants.EMPTY_TEXT);
             String rawLine;
             int lineNumber = 0;
             while ((rawLine = reader.readLine()) != null) {
                 lineNumber++;
+                if (lineNumber == 1 && StandardCharsets.UTF_8.equals(charset) && rawLine.startsWith(UTF_8_BOM_MARKER)) {
+                    rawLine = rawLine.substring(UTF_8_BOM_MARKER.length());
+                }
                 String decodedLine = javaUnicodeEscapeService.decodeChineseEscapes(rawLine);
-                if (rawLine.contains(keyword) || decodedLine.contains(keyword)) {
-                    results.add(new SearchResult(treePath, lineNumber, preview(decodedLine)));
-                    if (results.size() >= JarPatchConstants.SEARCH_MAX_RESULTS) {
-                        return;
+                String display = decodedLine;
+                if (!match.reset(decodedLine).find()) {
+                    if (rawLine.equals(decodedLine) || !match.reset(rawLine).find()) {
+                        continue;
                     }
+                    display = rawLine;
+                }
+                int column = javaUnicodeEscapeService.originalOffset(rawLine, display, match.start()) + 1;
+                results.add(new SearchResult(treePath, lineNumber, column, preview(display, match.start(), match.end()), false));
+                if (results.size() >= JarPatchConstants.SEARCH_MAX_RESULTS) {
+                    return;
                 }
             }
         }
@@ -214,16 +268,25 @@ public class SearchService {
     }
 
     /**
-     * 截断搜索预览文本。
+     * 在命中位置附近截取预览，保留少量前文，避免长行开头挤掉关键词或截断代理对。
      *
      * @param line 命中行
+     * @param matchStart 首次匹配起点
+     * @param matchEnd 首次匹配终点，不包含该位置
      * @return 预览文本
      */
-    private String preview(String line) {
-        String trimmed = line.trim();
-        if (trimmed.length() <= JarPatchConstants.SEARCH_PREVIEW_MAX_LENGTH) {
-            return trimmed;
+    private String preview(String line, int matchStart, int matchEnd) {
+        int budget = JarPatchConstants.SEARCH_PREVIEW_MAX_LENGTH - 2 * PREVIEW_ELLIPSIS.length();
+        int leading = Math.min(PREVIEW_LEADING_CHARS, Math.max(0, budget - (matchEnd - matchStart)));
+        int start = Math.max(0, matchStart - leading);
+        if (start > 0 && Character.isLowSurrogate(line.charAt(start))) {
+            start++;
         }
-        return trimmed.substring(0, JarPatchConstants.SEARCH_PREVIEW_MAX_LENGTH);
+        int end = Math.min(line.length(), start + budget);
+        if (end < line.length() && Character.isHighSurrogate(line.charAt(end - 1))) {
+            end--;
+        }
+        return (start > 0 ? PREVIEW_ELLIPSIS : "") + line.substring(start, end).strip()
+                + (end < line.length() ? PREVIEW_ELLIPSIS : "");
     }
 }

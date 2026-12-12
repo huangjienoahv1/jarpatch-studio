@@ -3,6 +3,9 @@ const picker = document.getElementById('editorPicker');
 const pickerQuery = document.getElementById('editorPickerQuery');
 const pickerList = document.getElementById('editorPickerList');
 const pickerStatus = document.getElementById('editorPickerStatus');
+const pickerFolderBar = document.getElementById('pickerFolderBar');
+const pickerFolderPath = document.getElementById('pickerFolderPath');
+let pickerFolder = '';
 const PICKER_LIMIT = 100;
 let pickerRows = [];
 let visibleRows = [];
@@ -29,11 +32,25 @@ function parseQuickOpenQuery(input) {
   return { query: position[1].trim(), line: Number(position[2]), column: Number(position[3] || 1) };
 }
 
+function setPickerFolder(folder) {
+  pickerFolder = folder;
+  pickerFolderBar.hidden = !folder;
+  pickerFolderPath.textContent = folder ? '目录范围 · ' + folder : '';
+}
+
+function inPickerFolder(path) {
+  if (!pickerFolder || path.startsWith(pickerFolder)) return true;
+  // 解压目录下的子包 XML 使用虚拟路径，按所属归档判断目录边界。
+  return pickerFolder.startsWith('extracted/') && path.startsWith(NESTED_XML_PATH_PREFIX)
+    && ('extracted/' + tabArchivePath(path)).startsWith(pickerFolder);
+}
+
 function filterPicker() {
   const input = pickerQuery.value.trim();
   const files = pickerQuery.dataset.mode === 'files';
   const target = files ? parseQuickOpenQuery(input) : { query: input };
-  const query = target.query.toLowerCase().replaceAll('\\', '/');
+  const exactPath = target.query.replaceAll('\\', '/');
+  const query = exactPath.toLowerCase();
   const qualified = query.replaceAll('.', '/');
   const hasPosition = target.line !== undefined;
   let hint = pickerHint;
@@ -43,19 +60,23 @@ function filterPicker() {
     hint = '行号和列号须为从 1 开始的整数';
   } else if (hasPosition && !query) {
     const tab = activeTab();
-    matches = tab ? [{ path: tab.path, kind: tab.kind }] : [];
-    hint = tab ? '' : '请先打开文件，或在行号前输入文件名';
+    matches = tab && inPickerFolder(tab.path) ? [{ path: tab.path, kind: tab.kind }] : [];
+    hint = matches.length ? '' : '请在行号前输入该范围内的文件名';
   } else {
     matches = pickerRows.filter(row => {
+      if (!inPickerFolder(row.path)) return false;
       if (target.stackFrame) return row.path === target.query || row.path.endsWith('/' + target.query);
-      const path = row.path.toLowerCase();
-      return path.includes(query) || path.includes(qualified) || Boolean(row.searchText?.toLowerCase().includes(query));
+      const relative = pickerFolder && row.path.startsWith(pickerFolder) ? row.path.slice(pickerFolder.length) : row.path;
+      const path = relative.toLowerCase();
+      return row.path === exactPath || path.includes(query) || path.includes(qualified) || Boolean(row.searchText?.toLowerCase().includes(query));
     });
-    if (query && files && !target.stackFrame) {
+    if ((query || pickerFolder) && files && !target.stackFrame) {
       const rank = row => {
+        if (row.path === exactPath) return -1;
         const name = row.path.slice(row.path.lastIndexOf('/') + 1).toLowerCase();
         if (name === query || name === query + '.java') return 0;
-        return name.startsWith(query) ? 1 : 2;
+        if (pickerFolder && row.path.startsWith(pickerFolder) && row.path.lastIndexOf('/') === pickerFolder.length - 1) return 1;
+        return name.startsWith(query) ? 2 : 3;
       };
       matches.sort((a, b) => rank(a) - rank(b));
     }
@@ -65,23 +86,30 @@ function filterPicker() {
     visibleRows = visibleRows.map(row => ({ ...row, line: target.line, column: target.column }));
     hint = ['第 ' + target.line + ' 行，第 ' + target.column + ' 列', hint].filter(Boolean).join(' · ');
   }
-  pickerList.replaceChildren(...visibleRows.map(row => new Option(row.label || row.path)));
+  pickerList.replaceChildren(...visibleRows.map(row => {
+    const label = pickerFolder && row.path.startsWith(pickerFolder)
+      ? row.path.slice(pickerFolder.length) : row.label || row.path;
+    const option = new Option(label);
+    if (row.label && row.path) option.title = row.path;
+    return option;
+  }));
   pickerList.selectedIndex = visibleRows.length ? 0 : -1;
   pickerStatus.textContent = [matches.length + ' 项' + (matches.length > PICKER_LIMIT ? '，显示前 ' + PICKER_LIMIT + ' 项' : ''), hint].filter(Boolean).join(' · ');
 }
 
-async function showLocationPicker(title, loadRows, onSelect = jumpToLocation) {
+async function showLocationPicker(title, loadRows, onSelect = jumpToLocation, initialQuery = '', folder = '') {
   if (!state.currentProject || state.taskStarting || state.currentTask || !window.jarPatchAuth.getCurrentUser() || workspaceOverlayOpen()) return;
   const request = ++pickerRequest;
   openPickerRow = onSelect;
   const session = state.projectSessionId;
   pickerRows = [];
   pickerHint = '正在读取…';
+  setPickerFolder(folder);
   pickerQuery.dataset.mode = title === '快速打开' ? 'files' : 'locations';
   document.getElementById('editorPickerTitle').textContent = title;
   if (pickerQuery.dataset.mode === 'files') pickerQuery.placeholder = '文件名、文件:行:列 或 Java 堆栈行';
   else pickerQuery.placeholder = title === '方法大纲' ? '输入方法名、参数类型或所属类' : '输入类名、文件名或路径';
-  pickerQuery.value = '';
+  pickerQuery.value = initialQuery;
   filterPicker();
   picker.showModal();
   pickerQuery.focus();
@@ -100,13 +128,10 @@ async function showLocationPicker(title, loadRows, onSelect = jumpToLocation) {
 }
 
 document.addEventListener('keydown', event => {
-  if (event.key !== 'F8' || !state.compileProblems.length || workspaceOverlayOpen()) return;
+  if (event.key !== 'F8' || event.isComposing || !state.compileProblems.length || workspaceOverlayOpen()) return;
   event.preventDefault();
   event.stopPropagation();
-  const count = state.compileProblems.length;
-  const from = state.compileProblemIndex < 0 && event.shiftKey ? 0 : state.compileProblemIndex;
-  const index = (from + (event.shiftKey ? -1 : 1) + count) % count;
-  elements.compileDiagnosticList.children[index]?.click();
+  stepCompileProblem(event.shiftKey);
 }, true);
 
 const compareDialog = document.getElementById('editorCompare');
@@ -143,7 +168,7 @@ compareDialog.addEventListener('cancel', event => {
   if (compareDialog.dataset.mode === 'recovery') event.preventDefault();
 });
 
-function compareText(title, diff, mode = 'baseline') {
+function compareText(title, diff, mode = 'baseline', editPosition = null) {
   compareDialog.dataset.mode = mode;
   const recovery = mode === 'recovery';
   const conflict = mode === 'conflict';
@@ -175,7 +200,11 @@ function compareText(title, diff, mode = 'baseline') {
   draft.textContent = conflict ? '保留草稿，下次保存覆盖左侧版本' : '恢复草稿';
   compareDialog.returnValue = '';
   compareDialog.showModal();
-  const view = window.jarPatchEditor.createDiffView(document.getElementById('editorCompareHost'), diff);
+  const view = window.jarPatchEditor.createDiffView(document.getElementById('editorCompareHost'), diff,
+    editPosition && (position => {
+      compareDialog.close('edit');
+      editPosition(position);
+    }));
   if (conflict) copy.addEventListener('click', copyDraft);
   return new Promise(resolve => compareDialog.addEventListener('close', () => {
     copy.removeEventListener('click', copyDraft);
@@ -345,6 +374,20 @@ document.addEventListener('keydown', event => {
   let action;
   if (!event.ctrlKey && !event.metaKey && event.shiftKey && event.altKey && event.code === 'KeyF') action = formatCurrentDocument;
   const mod = event.ctrlKey || event.metaKey;
+  if (mod && event.altKey && !event.shiftKey && event.code === 'KeyC' && state.currentFilePath &&
+      !event.isComposing && !event.getModifierState('AltGraph') &&
+      (!event.target.closest?.('input, textarea, [contenteditable="true"]') || event.target.closest?.('.monaco-editor'))) {
+    action = () => copyCurrentFilePath(true);
+  }
+  if (!event.isComposing && event.keyCode !== 229 && !event.altKey && !state.savingTabsForCompile) {
+    if (mod && !event.shiftKey && event.code === 'KeyE' && state.openTabs.length && !state.currentSavePromise &&
+        (!event.target.closest?.('input, textarea, [contenteditable="true"]') || event.target.closest?.('.monaco-editor'))) {
+      action = pickOpenTab;
+    }
+    if (event.ctrlKey && !event.metaKey && event.key === 'Tab' && state.openTabs.length > 1) {
+      action = () => switchAdjacentTab(event.shiftKey);
+    }
+  }
   if (mod && event.shiftKey && !event.altKey && event.key === 'Backspace' &&
       (!event.target.closest?.('input, textarea, [contenteditable="true"]') || event.target.closest?.('.monaco-editor')) &&
       !event.isComposing && event.keyCode !== 229) {
@@ -410,27 +453,34 @@ function editorTabLabels(tabs) {
   return labels;
 }
 
-async function revealCurrentFile() {
+async function revealCurrentFile(manual = true) {
   const path = state.currentFilePath;
   const session = state.projectSessionId;
-  if (!path || state.taskStarting || state.currentTask) return;
+  const documentId = state.documentSessionId;
+  const revision = state.treeRevision;
+  const current = () => session === state.projectSessionId && documentId === state.documentSessionId &&
+    revision === state.treeRevision && path === state.currentFilePath && !state.taskStarting && !state.currentTask &&
+    (manual || elements.followEditorFile.checked);
+  if (!path || !current() || editorSession?.loading) return;
   try {
-    await expandPathParents(path);
-    if (session !== state.projectSessionId || path !== state.currentFilePath) return;
-    if (elements.searchInput.value || elements.searchResults.childElementCount) clearSearchResults();
-    renderCurrentTree(true);
-    const item = elements.fileTree.querySelector('.tree-label.active');
+    let item = state.visibleTreeLabels.get(path);
     if (!item) {
-      notify('当前文件已不在项目文件树中', NOTICE_TYPE_INFO);
+      if (!state.currentTree && manual) await loadTree(state.currentProject.id);
+      if (!current() || !state.currentTree || !await expandPathParents(path, false, current) || !current()) return;
+      renderCurrentTree(true);
+      item = state.visibleTreeLabels.get(path);
+    }
+    if (!item) {
+      if (manual) notify('当前文件已不在项目文件树中', NOTICE_TYPE_INFO);
       return;
     }
-    item.focus({ preventScroll: true });
+    if (manual && !workspaceOverlayOpen()) item.focus({ preventScroll: true });
     item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   } catch (error) {
-    if (session === state.projectSessionId) notify('文件定位失败：' + error.message, NOTICE_TYPE_ERROR);
+    if (current()) notify('文件定位失败：' + error.message, NOTICE_TYPE_ERROR);
   }
 }
-document.getElementById('revealFileBtn').addEventListener('click', revealCurrentFile);
+document.getElementById('revealFileBtn').addEventListener('click', () => revealCurrentFile());
 
 const READING_PREFS_KEY = 'jarpatch.editor.reading';
 const CODE_FONT_SIZES = [12, 13.5, 14, 16, 18, 20, 24];
@@ -460,19 +510,26 @@ function initializeReadingOptions() {
   sizeControl.replaceChildren(...CODE_FONT_SIZES.map(value => new Option(value + ' px', value)));
   sizeControl.value = String(size);
   wrapControl.checked = prefs?.wrap === true;
+  elements.followEditorFile.checked = prefs?.followFile === true;
   applyReadingOptions();
 }
 
 function saveReadingOptions() {
   applyReadingOptions();
   try {
-    localStorage.setItem(READING_PREFS_KEY, JSON.stringify({ fontSize: Number(sizeControl.value), wrap: wrapControl.checked }));
+    localStorage.setItem(READING_PREFS_KEY, JSON.stringify({
+      fontSize: Number(sizeControl.value), wrap: wrapControl.checked, followFile: elements.followEditorFile.checked
+    }));
   } catch (error) {
     notify('当前设置已应用，保存偏好失败：' + error.message, NOTICE_TYPE_ERROR);
   }
 }
 wrapControl.addEventListener('change', saveReadingOptions);
 sizeControl.addEventListener('change', saveReadingOptions);
+document.getElementById('followEditorFile').addEventListener('change', () => {
+  saveReadingOptions();
+  if (elements.followEditorFile.checked) void revealCurrentFile(false);
+});
 
 const editorMenus = [...document.querySelectorAll('.editor-menu')];
 function closeEditorMenus(except) {
@@ -499,7 +556,7 @@ document.addEventListener('keydown', event => {
   }
 }, true);
 
-function quickOpen() {
+function quickOpen(initialQuery = '', folder = '') {
   return showLocationPicker('快速打开', async () => {
     const tree = state.currentTree;
     if (tree && tree === indexedTree) return fileIndex;
@@ -514,25 +571,59 @@ function quickOpen() {
       fileIndex = index;
     }
     return index;
+  }, async row => {
+    if (await jumpToLocation(row) && !workspaceOverlayOpen()) {
+      (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
+    }
+  }, initialQuery, folder);
+}
+
+async function activateOpenTab(tab, editDraft = false) {
+  if (!tab || tab.closing || workspaceOverlayOpen() || state.savingTabsForCompile) return;
+  closeEditorMenus();
+  if (!await openFile(tab) || activeTab() !== tab || workspaceOverlayOpen()) return;
+  if (editDraft && state.unicodePreviewOpen) closeUnicodePreview();
+  (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
+}
+
+function switchAdjacentTab(backward) {
+  const tabs = state.openTabs;
+  const index = tabs.indexOf(activeTab());
+  const next = index < 0 ? (backward ? tabs.length - 1 : 0)
+    : (index + (backward ? -1 : 1) + tabs.length) % tabs.length;
+  return activateOpenTab(tabs[next]);
+}
+
+function tabPickerRows(tabs) {
+  const current = activeTab();
+  const labels = editorTabLabels(tabs);
+  return tabs.map(tab => {
+    const tags = [tab === current && '当前', tab.pinned && '已固定', tab.model && tabIsDirty(tab) && '未保存'];
+    const label = [labels.get(tab.path), ...tags, tab.path].filter(Boolean).join(' · ');
+    return { path: tab.path, label, searchText: label };
   });
 }
 
-async function pickDraftTab() {
+async function pickOpenTab(draftsOnly = false) {
   if (state.savingTabsForCompile || state.currentSavePromise) return;
   const session = state.projectSessionId;
-  await showLocationPicker('未保存的文件',
-    () => ({ files: state.openTabs.filter(tabIsDirty).map(({ path }) => ({ path })) }),
+  closeEditorMenus();
+  const current = activeTab();
+  const tabs = state.openTabs.filter(tab => !draftsOnly || tabIsDirty(tab));
+  if (!draftsOnly) {
+    // 当前文件放在末尾，打开列表直接回车即可切回刚才阅读的文件。
+    tabs.sort((a, b) => Number(a === current) - Number(b === current) || b.lastVisit - a.lastVisit);
+  }
+  await showLocationPicker(draftsOnly ? '未保存的文件' : '已打开的文件',
+    () => ({ files: tabPickerRows(tabs), hint: draftsOnly ? '' : '按最近使用排序，当前文件排在最后 · 回车切换' }),
     async row => {
       if (session !== state.projectSessionId) return;
       const tab = state.openTabs.find(item => item.path === row.path);
-      if (!tab || !tabIsDirty(tab)) {
-        notify('该文件已没有待编辑的草稿', NOTICE_TYPE_INFO);
+      if (!tab || (draftsOnly && !tabIsDirty(tab))) {
+        notify(draftsOnly ? '该文件已没有待编辑的草稿' : '该标签已关闭', NOTICE_TYPE_INFO);
         return;
       }
-      if (await openFile(tab) && activeTab() === tab) {
-        if (state.unicodePreviewOpen) closeUnicodePreview();
-        elements.editor.focus();
-      }
+      await activateOpenTab(tab, draftsOnly);
     });
 }
 
@@ -547,7 +638,7 @@ async function reopenClosedTab(path = state.closedTabs[0]?.path) {
 }
 
 document.getElementById('recentTabsBtn').addEventListener('click', () => {
-  void showLocationPicker('最近关闭的标签', () => ({ files: state.closedTabs.map(({ path }) => ({ path })) }),
+  void showLocationPicker('最近关闭的标签', () => ({ files: tabPickerRows(state.closedTabs) }),
     row => reopenClosedTab(row.path));
 });
 
@@ -559,6 +650,11 @@ async function acceptLocation() {
 }
 
 pickerQuery.addEventListener('input', filterPicker);
+document.getElementById('pickerAllFilesBtn').addEventListener('click', () => {
+  setPickerFolder('');
+  filterPicker();
+  pickerQuery.focus();
+});
 pickerList.addEventListener('dblclick', acceptLocation);
 picker.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
@@ -570,7 +666,7 @@ picker.addEventListener('keydown', event => {
     pickerList.selectedIndex = Math.min(visibleRows.length - 1, Math.max(0, pickerList.selectedIndex + (event.key === 'ArrowDown' ? 1 : -1)));
   }
 });
-document.getElementById('openFilePickerBtn').addEventListener('click', quickOpen);
+document.getElementById('openFilePickerBtn').addEventListener('click', () => quickOpen());
 document.addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && !event.shiftKey && !event.altKey && state.currentProject && !workspaceOverlayOpen()) {
     event.preventDefault();

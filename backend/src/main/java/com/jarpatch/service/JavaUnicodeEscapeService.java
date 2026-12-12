@@ -97,6 +97,29 @@ public class JavaUnicodeEscapeService {
     }
 
     /**
+     * 将搜索预览中的 UTF-16 偏移映射回原文。仅已解码的中文转义会使两段文本产生差异。
+     *
+     * @param original 原始行
+     * @param decoded 该行经过 {@link #decodeChineseEscapes(String)} 得到的文本
+     * @param offset 解码后首次命中的起始偏移
+     * @return 原文中对应字符或转义起始反斜杠的偏移
+     */
+    int originalOffset(String original, String decoded, int offset) {
+        if (original == decoded) {
+            return offset;
+        }
+        int source = 0;
+        for (int index = 0; index < offset; index++) {
+            if (original.charAt(source) == decoded.charAt(index)) {
+                source++;
+            } else {
+                source = countConsecutiveUnicodePrefixesEnd(original, source + SINGLE_BACKSLASH_LENGTH) + UNICODE_HEX_LENGTH;
+            }
+        }
+        return source;
+    }
+
+    /**
      * 扫描从指定位置开始的连续反斜杠结束下标。
      *
      * @param content 文本内容

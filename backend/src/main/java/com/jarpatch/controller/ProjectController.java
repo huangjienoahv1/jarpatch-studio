@@ -2,6 +2,7 @@ package com.jarpatch.controller;
 
 import com.jarpatch.common.ApiResponse;
 import com.jarpatch.common.JarPatchConstants;
+import com.jarpatch.common.SearchMode;
 import com.jarpatch.model.AnalysisReport;
 import com.jarpatch.model.DiffReport;
 import com.jarpatch.model.ExportProjectRequest;
@@ -355,18 +356,24 @@ public class ProjectController {
     }
 
     /**
-     * 搜索项目文件名和内容。
+     * 按用户选择的范围搜索工作区文件，保留仅传关键词的调用方式。
      *
      * @param projectId 项目 ID
      * @param keyword   搜索关键词
+     * @param mode 文件名、正文或两者
+     * @param pathContains 工作区相对路径包含的片段
+     * @param caseSensitive 关键词是否区分大小写
      * @return 搜索结果列表
      * @throws IOException 搜索失败时抛出
      */
     @GetMapping("/{projectId}/search")
     public ApiResponse<List<SearchResult>> search(@PathVariable("projectId") String projectId,
-                                                  @RequestParam("keyword") String keyword) throws IOException {
+                                                  @RequestParam("keyword") String keyword,
+                                                  @RequestParam(value = "mode", defaultValue = "ALL") SearchMode mode,
+                                                  @RequestParam(value = "pathContains", defaultValue = "") String pathContains,
+                                                  @RequestParam(value = "caseSensitive", defaultValue = "true") boolean caseSensitive) throws IOException {
         ProjectRecord project = requireProject(projectId);
-        return ApiResponse.success(searchService.search(project, keyword));
+        return ApiResponse.success(searchService.search(project, keyword, mode, pathContains, caseSensitive));
     }
 
     /**

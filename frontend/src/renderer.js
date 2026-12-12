@@ -23,6 +23,10 @@ const MESSAGE_SEARCH_SUCCESS = '搜索完成';
 const MESSAGE_SEARCH_FAILED = '搜索失败';
 const SEARCH_COLLAPSE_ALL = '全部折叠';
 const SEARCH_EXPAND_ALL = '全部展开';
+const SEARCH_MODE_ALL = 'ALL';
+const SEARCH_OPTIONS_LABEL = '搜索选项';
+// 与后端 JarPatchConstants.SEARCH_MAX_RESULTS 保持一致。
+const PROJECT_SEARCH_LIMIT = 200;
 const MESSAGE_SAVE_SUCCESS = '保存完成';
 const MESSAGE_SAVE_UNCHANGED = '文件内容未变化，未写入磁盘';
 const MESSAGE_SAVE_FAILED = '保存失败';
@@ -35,6 +39,9 @@ const MESSAGE_DIFF_METADATA_ONLY = '文本内容一致，文件字节有变化�
 const MESSAGE_SIGNATURE_POLICY_CONFIRM = '是否移除原包中会因修改而失效的签名文件？\n\n选择“确定”：移除失效签名并导出未签名包。\n选择“取消”：保留签名；若包已有修改，后端会阻止导出。';
 const MESSAGE_COMPILE_SUCCESS = '编译完成';
 const MESSAGE_COMPILE_FAILED = '编译失败';
+const LABEL_STALE_PROBLEM = '（上次编译）';
+const MESSAGE_PROBLEM_COPY_FAILED = '复制问题失败';
+const LABEL_APPLY_PATCH = '应用补丁';
 const MESSAGE_EXPORT_CANCELED = '已取消导出';
 const MESSAGE_EXPORT_SUCCESS = '导出完成';
 const MESSAGE_EXPORT_FAILED = '导出失败';
@@ -177,8 +184,6 @@ const LOG_PANEL_MIN_HEIGHT = 76;
 const LOG_PANEL_MAX_HEIGHT = 360;
 const BUTTON_TEXT_LOG_COLLAPSE = '收起';
 const BUTTON_TEXT_LOG_EXPAND = '展开';
-const MESSAGE_LOG_EMPTY_TO_COPY = '当前没有可复制的执行日志';
-const MESSAGE_LOG_COPIED = '执行日志已复制到剪贴板';
 const MESSAGE_LOG_COPY_FAILED = '复制日志失败';
 const MESSAGE_EMPTY_NO_PROJECT_TITLE = '欢迎使用 JarPatch Studio';
 const MESSAGE_EMPTY_NO_PROJECT_DESC = '导入本地 Jar、Spring Boot Jar 或 War 包，浏览反编译源码、修改配置或代码、校验差异并安全导出新包。';
@@ -232,6 +237,8 @@ const HELP_SEARCH_EMPTY_TEXT = '未找到匹配章节';
 const HISTORY_TAB_OPERATIONS = 'operations';
 const HISTORY_TAB_ANALYSES = 'analyses';
 const HISTORY_TAB_VALIDATIONS = 'validations';
+const HISTORY_STATUS_FAILED = 'FAILED';
+const HISTORY_STATUS_RUNNING = 'RUNNING';
 const SETTINGS_TAB_JDK = 'jdk';
 const SETTINGS_TAB_JDTLS = 'jdtls';
 const SETTINGS_TAB_AI = 'ai';
@@ -258,9 +265,9 @@ const RISK_LEVEL_LABEL_MAP = {
 };
 const HISTORY_STATUS_META_MAP = {
   SUCCESS: { label: '成功', className: 'status-success' },
-  FAILED: { label: '失败', className: 'status-failed' },
+  [HISTORY_STATUS_FAILED]: { label: '失败', className: 'status-failed' },
   CANCELED: { label: '已取消', className: 'status-canceled' },
-  RUNNING: { label: '进行中', className: 'status-running' }
+  [HISTORY_STATUS_RUNNING]: { label: '进行中', className: 'status-running' }
 };
 const COMPACT_FOLDER_MAX_DEPTH = 12;
 const DEFAULT_OPERATOR_NAME = 'admin';
@@ -367,11 +374,13 @@ const state = {
   unicodePreviewActiveIndex: UNICODE_PREVIEW_NO_ACTIVE_INDEX,
   analysisOpen: false,
   analysisReport: null,
-  diffRequestId: 0,
   currentInspection: null,
   currentTree: null,
+  treeRevision: 0,
+  visibleTreeLabels: new Map(),
   taskStarting: false,
   currentTask: null,
+  lastTaskLog: null,
   failedCompileProjectId: null,
   currentTaskSocket: null,
   exportResultPath: null,
@@ -389,6 +398,7 @@ const state = {
   pinnedProjectIds: new Set(),
   projectSourceLabels: new Map(),
   openTabs: [],
+  tabVisitSequence: 0,
   closedTabs: [],
   compileProblems: [],
   staleCompilePaths: new Set(),
@@ -396,9 +406,12 @@ const state = {
   savingTabsForCompile: false,
   formattingTab: null,
   searchRequestId: 0,
+  searchController: null,
   selectedSearchResult: null,
   lastSearchKeyword: '',
   currentProjectHistory: null,
+  historyController: null,
+  taskLogController: null,
   activeHistoryTab: HISTORY_TAB_OPERATIONS,
   activeSettingsTab: SETTINGS_TAB_JDK,
   compactFolders: true,
@@ -432,6 +445,14 @@ const elements = {
   patchDirectoryDialog: document.getElementById('patchDirectoryDialog'),
   patchDirectoryPath: document.getElementById('patchDirectoryPath'),
   patchDirectoryStatus: document.getElementById('patchDirectoryStatus'),
+  patchDirectoryFilters: document.getElementById('patchDirectoryFilters'),
+  patchDirectoryQuery: document.getElementById('patchDirectoryQuery'),
+  patchProblemsOnly: document.getElementById('patchProblemsOnly'),
+  patchDirectoryCount: document.getElementById('patchDirectoryCount'),
+  resetPatchFiltersBtn: document.getElementById('resetPatchFiltersBtn'),
+  copyPatchProblemsBtn: document.getElementById('copyPatchProblemsBtn'),
+  patchCopyStatus: document.getElementById('patchCopyStatus'),
+  rescanPatchDirectoryBtn: document.getElementById('rescanPatchDirectoryBtn'),
   patchDirectoryEntries: document.getElementById('patchDirectoryEntries'),
   applyPatchDirectoryBtn: document.getElementById('applyPatchDirectoryBtn'),
   exportBtn: document.getElementById('exportBtn'),
@@ -496,12 +517,24 @@ const elements = {
   projectHistoryDialog: document.getElementById('projectHistoryDialog'),
   projectHistoryTabs: document.getElementById('projectHistoryTabs'),
   projectHistoryContent: document.getElementById('projectHistoryContent'),
+  taskLogDialog: document.getElementById('taskLogDialog'),
+  taskLogTitle: document.getElementById('taskLogTitle'),
+  taskLogMeta: document.getElementById('taskLogMeta'),
+  taskLogStatus: document.getElementById('taskLogStatus'),
+  copyTaskIdBtn: document.getElementById('copyTaskIdBtn'),
+  reloadTaskLogBtn: document.getElementById('reloadTaskLogBtn'),
   closeProjectHistoryBtn: document.getElementById('closeProjectHistoryBtn'),
   errorGuideDialog: document.getElementById('errorGuideDialog'),
   errorGuideContent: document.getElementById('errorGuideContent'),
   closeErrorGuideBtn: document.getElementById('closeErrorGuideBtn'),
   taskBar: document.getElementById('taskBar'),
   compileDiagnostics: document.getElementById('compileDiagnostics'),
+  compileProblemQuery: document.getElementById('compileProblemQuery'),
+  hideStaleProblems: document.getElementById('hideStaleProblems'),
+  resetCompileFiltersBtn: document.getElementById('resetCompileFiltersBtn'),
+  prevCompileProblemBtn: document.getElementById('prevCompileProblemBtn'),
+  nextCompileProblemBtn: document.getElementById('nextCompileProblemBtn'),
+  copyCompileProblemsBtn: document.getElementById('copyCompileProblemsBtn'),
   compileDiagnosticList: document.getElementById('compileDiagnosticList'),
   taskStatusText: document.getElementById('taskStatusText'),
   taskStatusDetail: document.getElementById('taskStatusDetail'),
@@ -511,22 +544,34 @@ const elements = {
   revealExportFileBtn: document.getElementById('revealExportFileBtn'),
   copyExportPathBtn: document.getElementById('copyExportPathBtn'),
   dismissTaskBtn: document.getElementById('dismissTaskBtn'),
+  lastTaskLogBtn: document.getElementById('lastTaskLogBtn'),
   contentGrid: document.getElementById('contentGrid'),
   treeResizeHandle: document.getElementById('treeResizeHandle'),
   compactFoldersBtn: document.getElementById('compactFoldersBtn'),
   collapseTreeBtn: document.getElementById('collapseTreeBtn'),
   fileTree: document.getElementById('fileTree'),
+  treeActions: document.getElementById('treeActions'),
+  followEditorFile: document.getElementById('followEditorFile'),
   searchInput: document.getElementById('searchInput'),
+  searchFilterBtn: document.getElementById('searchFilterBtn'),
+  searchOptions: document.getElementById('searchOptions'),
+  searchMode: document.getElementById('searchMode'),
+  searchCaseSensitive: document.getElementById('searchCaseSensitive'),
+  searchPath: document.getElementById('searchPath'),
+  resetSearchFiltersBtn: document.getElementById('resetSearchFiltersBtn'),
   clearSearchBtn: document.getElementById('clearSearchBtn'),
   searchBtn: document.getElementById('searchBtn'),
   searchResults: document.getElementById('searchResults'),
+  editorTabStrip: document.getElementById('editorTabStrip'),
   editorTabs: document.getElementById('editorTabs'),
+  openTabsBtn: document.getElementById('openTabsBtn'),
   draftTabsBtn: document.getElementById('draftTabsBtn'),
   closeOtherSavedTabsBtn: document.getElementById('closeOtherSavedTabsBtn'),
   activeFileDirtyDot: document.getElementById('activeFileDirtyDot'),
   editorBreadcrumb: document.getElementById('editorBreadcrumb'),
   activeFileName: document.getElementById('activeFileName'),
   copyFilePathBtn: document.getElementById('copyFilePathBtn'),
+  copyFileLocationBtn: document.getElementById('copyFileLocationBtn'),
   activeFileKind: document.getElementById('activeFileKind'),
   findInEditorBtn: document.getElementById('findInEditorBtn'),
   unicodePreviewBtn: document.getElementById('unicodePreviewBtn'),
@@ -571,10 +616,8 @@ const elements = {
   analysisResult: document.getElementById('analysisResult'),
   logResizeHandle: document.getElementById('logResizeHandle'),
   logPanel: document.getElementById('logPanel'),
-  copyLogBtn: document.getElementById('copyLogBtn'),
   clearLogBtn: document.getElementById('clearLogBtn'),
   toggleLogBtn: document.getElementById('toggleLogBtn'),
-  logOutput: document.getElementById('logOutput'),
   notificationArea: document.getElementById('notificationArea'),
   decompileDialog: document.getElementById('decompileDialog'),
   decompileFilterInput: document.getElementById('decompileFilterInput'),
@@ -597,6 +640,15 @@ const elements = {
 };
 
 const api = window.jarPatchApiClient.request;
+const liveLog = createWorkbenchLog(elements.logPanel, {
+  maxChars: LOG_OUTPUT_MAX_CHARS,
+  onCopy: (message, failed) => showNotification(message, failed ? NOTICE_TYPE_ERROR : NOTICE_TYPE_SUCCESS),
+  onLocation: openLogLocation
+});
+const historyLog = createWorkbenchLog(elements.taskLogDialog, {
+  onCopy: message => { elements.taskLogStatus.textContent = message; },
+  onLocation: openLogLocation
+});
 
 /**
  * 获取任务展示名称。
@@ -648,6 +700,7 @@ async function confirmDiscardUnsavedChanges(tabs = state.openTabs) {
 function renderEditorBreadcrumb(filePath) {
   if (!filePath) {
     elements.editorBreadcrumb.replaceChildren();
+    elements.editorBreadcrumb.removeAttribute('title');
     const emptyNode = document.createElement('span');
     emptyNode.id = 'activeFileName';
     emptyNode.className = 'active-file';
@@ -667,13 +720,20 @@ function renderEditorBreadcrumb(filePath) {
       sep.setAttribute('aria-hidden', 'true');
       fragment.appendChild(sep);
     }
-    const span = document.createElement('span');
-    if (index === parts.length - 1) {
+    const isFile = index === parts.length - 1;
+    const span = document.createElement(isFile ? 'span' : 'button');
+    if (isFile) {
       span.id = 'activeFileName';
       span.className = 'active-file';
       elements.activeFileName = span;
     } else {
+      const folder = parts.slice(0, index + 1).join('/') + '/';
+      span.type = 'button';
       span.className = 'breadcrumb-seg';
+      span.title = '在此目录快速打开 · ' + folder;
+      span.setAttribute('aria-haspopup', 'dialog');
+      span.setAttribute('aria-controls', 'editorPicker');
+      span.addEventListener('click', () => void quickOpen('', folder));
     }
     span.textContent = segment;
     fragment.appendChild(span);
@@ -696,7 +756,9 @@ function hasDrafts() {
 }
 
 function releaseInactiveTabs() {
-  if (state.exportResultPath) {
+  state.visibleTreeLabels.clear();
+  if (state.exportResultPath || (state.lastTaskLog && (!state.currentProject ||
+      state.lastTaskLog.projectId !== state.currentProject.id))) {
     updateTaskPanel(MESSAGE_TASK_IDLE, MESSAGE_TASK_IDLE_DETAIL, false, TASK_STATE_IDLE, TASK_PROGRESS_MIN);
   }
   closeEditorMenus();
@@ -712,6 +774,7 @@ function releaseInactiveTabs() {
     }
   }
   state.openTabs = [];
+  state.tabVisitSequence = 0;
   state.closedTabs = [];
 }
 
@@ -731,12 +794,12 @@ function renderEditorTabs() {
   if (!state.currentTask && !state.taskStarting) {
     setButtonLabel(elements.compileBtn, hasDrafts() ? BUTTON_SAVE_COMPILE : BUTTON_TEXT_COMPILE);
   }
+  elements.editorTabStrip.hidden = !state.openTabs.length;
   if (!state.openTabs.length) {
-    elements.editorTabs.hidden = true;
     elements.editorTabs.replaceChildren();
     return;
   }
-  elements.editorTabs.hidden = false;
+  elements.openTabsBtn.querySelector('.count-badge').textContent = state.openTabs.length;
   const fragment = document.createDocumentFragment();
   const labels = editorTabLabels(state.openTabs);
   for (const tab of state.openTabs) {
@@ -761,6 +824,24 @@ function renderEditorTabs() {
     nameSpan.className = 'editor-tab-name';
     nameSpan.textContent = fileName;
     tabBtn.appendChild(nameSpan);
+
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'editor-tab-pin';
+    pinBtn.title = tab.pinned ? '取消固定标签' : '固定标签，防止自动关闭或批量关闭';
+    pinBtn.setAttribute('aria-label', '固定标签 ' + fileName);
+    pinBtn.setAttribute('aria-pressed', String(tab.pinned));
+    pinBtn.tabIndex = active ? 0 : -1;
+    pinBtn.innerHTML = PIN_ICON_SVG;
+    pinBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      if (tab.closing || workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.savingTabsForCompile) return;
+      tab.pinned = !tab.pinned;
+      groupPinnedTabs();
+      renderEditorTabs();
+      elements.editorTabs.children[state.openTabs.indexOf(tab)].querySelector('.editor-tab-pin').focus();
+    });
+    tabBtn.appendChild(pinBtn);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -812,9 +893,14 @@ function renderEditorTabs() {
   elements.editorTabs.replaceChildren(fragment);
 }
 
+function groupPinnedTabs() {
+  // 保持各组内的相对顺序，方向键切换和关闭后的相邻标签也沿用此顺序。
+  state.openTabs.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+}
+
 function rememberClosedTab(tab) {
   state.closedTabs.unshift({
-    path: tab.path, kind: tab.kind, encoding: tab.encoding,
+    path: tab.path, kind: tab.kind, encoding: tab.encoding, pinned: tab.pinned,
     viewState: tab.path === state.currentFilePath ? elements.editor.saveViewState() : tab.viewState
   });
   if (state.closedTabs.length > MAX_RECENTLY_CLOSED_TABS) state.closedTabs.pop();
@@ -822,14 +908,15 @@ function rememberClosedTab(tab) {
 
 function otherSavedTabs() {
   if (!state.currentFilePath) return [];
-  return state.openTabs.filter(tab => tab.path !== state.currentFilePath && !tabIsDirty(tab) &&
+  return state.openTabs.filter(tab => tab.path !== state.currentFilePath && !tab.pinned && !tabIsDirty(tab) &&
     !tab.closing && tab !== state.formattingTab && !editorSession?.pending.has(tab.path));
 }
 
 function updateTabMenuActions() {
   const { draftTabsBtn, closeOtherSavedTabsBtn } = elements;
-  if (!draftTabsBtn.closest('details').open) return;
   const blocked = Boolean(state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise);
+  elements.openTabsBtn.disabled = blocked || !state.openTabs.length;
+  if (!draftTabsBtn.closest('details').open) return;
   document.getElementById('lastEditBtn').disabled = blocked || !lastEditLocation;
   const drafts = state.openTabs.filter(tabIsDirty).length;
   draftTabsBtn.querySelector('span').textContent = drafts ? '（' + drafts + '）' : '';
@@ -840,19 +927,24 @@ function updateTabMenuActions() {
   closeOtherSavedTabsBtn.disabled = blocked || !count;
 }
 
-function closeOtherSavedTabs() {
-  if (workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise) return;
-  const closing = new Set(otherSavedTabs());
-  if (!closing.size) return;
+function releaseSavedTabs(tabs) {
+  const closing = new Set(tabs);
   state.openTabs = state.openTabs.filter(tab => !closing.has(tab));
   for (const tab of closing) {
     rememberClosedTab(tab);
     tab.model.dispose();
   }
+}
+
+function closeOtherSavedTabs() {
+  if (workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise) return;
+  const closing = otherSavedTabs();
+  if (!closing.length) return;
+  releaseSavedTabs(closing);
   writeEditorSession();
   renderEditorTabs();
   (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
-  notify('已关闭 ' + closing.size + ' 个已保存标签', NOTICE_TYPE_INFO);
+  notify('已关闭 ' + closing.length + ' 个已保存标签', NOTICE_TYPE_INFO);
 }
 
 async function confirmTabClose(tab) {
@@ -953,18 +1045,28 @@ function clearActiveFileState() {
 }
 
 /**
- * 复制当前打开文件的相对路径到系统剪贴板。
+ * 复制工作区相对路径或可供快速打开解析的文件坐标。
  */
-async function copyCurrentFilePath() {
-  if (!state.currentFilePath) {
-    return;
-  }
+async function copyWorkspacePath(value, message = MESSAGE_PATH_COPIED) {
+  const session = state.projectSessionId;
+  if (!value) return;
   try {
-    await navigator.clipboard.writeText(state.currentFilePath);
-    notify(`${MESSAGE_PATH_COPIED}：${state.currentFilePath}`, NOTICE_TYPE_SUCCESS);
+    await navigator.clipboard.writeText(value);
+    if (session === state.projectSessionId) notify(`${message}：${value}`, NOTICE_TYPE_SUCCESS);
   } catch (error) {
-    notify(`${MESSAGE_PATH_COPY_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
+    if (session === state.projectSessionId) notify(`${MESSAGE_PATH_COPY_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
   }
+}
+
+function copyCurrentFilePath(withPosition = false) {
+  const path = state.currentFilePath;
+  if (!path || !withPosition) return copyWorkspacePath(path);
+  const view = state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor;
+  const position = view.getCursorPosition();
+  if (!position) return copyWorkspacePath(path);
+  // 中文预览把多个转义字符缩成一列，只有行号与原文一一对应。
+  const column = state.unicodePreviewOpen ? '' : ':' + position.column;
+  return copyWorkspacePath(path + ':' + position.lineNumber + column, '已复制当前位置');
 }
 
 /**
@@ -1112,6 +1214,7 @@ function updateEditorActionButtons() {
   document.getElementById('javaActions').hidden = !javaFile;
   document.getElementById('aiActions').hidden = !aiEnabled || !editableView;
   document.getElementById('revealFileBtn').disabled = !hasFile;
+  elements.copyFileLocationBtn.disabled = !hasFile;
   document.getElementById('fileBaselineBtn').disabled = !hasFile || activeTab()?.baselineText == null || state.unicodePreviewOpen;
   document.getElementById('formatDocumentBtn').disabled = !canFormatDocument() || state.formattingTab === activeTab();
   elements.findInEditorBtn.disabled = !hasFile;
@@ -1557,6 +1660,8 @@ function parseTaskProgress(message) {
  */
 function updateTaskPanel(title, detail, active, barState = null, progress = null) {
   setExportResultPath(null);
+  state.lastTaskLog = null;
+  elements.lastTaskLogBtn.hidden = true;
   elements.taskStatusText.textContent = title;
   updateTaskDetail(detail);
   elements.cancelTaskBtn.hidden = !active;
@@ -1603,7 +1708,9 @@ function restoreWorkspaceControls() {
   elements.cleanupWorkspaceBtn.disabled = !state.currentProject;
   elements.orphanWorkspacesBtn.disabled = false;
   elements.projectList.inert = false;
-  elements.fileTree.style.pointerEvents = '';
+  elements.editorTabs.inert = false;
+  elements.fileTree.inert = false;
+  elements.editorBreadcrumb.inert = false;
   elements.searchResults.inert = false;
   elements.analysisToggleBtn.disabled = false;
   elements.analysisCloseBtn.disabled = false;
@@ -1612,8 +1719,7 @@ function restoreWorkspaceControls() {
   updateTabMenuActions();
   elements.compactFoldersBtn.disabled = !state.currentProject;
   elements.collapseTreeBtn.disabled = !state.currentProject;
-  elements.searchInput.disabled = !state.currentProject;
-  elements.searchBtn.disabled = !state.currentProject;
+  setProjectSearchDisabled(!state.currentProject);
   const noActiveFile = !state.currentProject || !state.currentFilePath;
   const readOnly = Boolean(activeTab()?.readOnly);
   elements.saveBtn.disabled = noActiveFile || readOnly;
@@ -1650,14 +1756,17 @@ function lockWorkspaceControls() {
   elements.cleanupWorkspaceBtn.disabled = true;
   elements.orphanWorkspacesBtn.disabled = true;
   elements.projectList.inert = true;
-  elements.fileTree.style.pointerEvents = 'none';
+  elements.editorTabs.inert = true;
+  elements.openTabsBtn.disabled = true;
+  elements.fileTree.inert = true;
+  elements.editorBreadcrumb.inert = true;
+  elements.copyFileLocationBtn.disabled = true;
   elements.searchResults.inert = true;
   elements.analysisToggleBtn.disabled = true;
   elements.analysisCloseBtn.disabled = true;
   elements.compactFoldersBtn.disabled = true;
   elements.collapseTreeBtn.disabled = true;
-  elements.searchInput.disabled = true;
-  elements.searchBtn.disabled = true;
+  setProjectSearchDisabled(true);
   elements.saveBtn.disabled = true;
   elements.fileEncodingSelect.disabled = true;
   elements.unicodePreviewBtn.disabled = true;
@@ -1785,6 +1894,8 @@ async function executeTaskOperation(taskType, projectId, message, requestRunner)
   if (state.taskStarting || state.currentTask) {
     throw new Error(MESSAGE_TASK_IN_PROGRESS);
   }
+  const session = state.projectSessionId;
+  let operation;
   state.taskStarting = true;
   state.failedCompileProjectId = null;
   lockWorkspaceControls();
@@ -1799,9 +1910,12 @@ async function executeTaskOperation(taskType, projectId, message, requestRunner)
       method: 'POST',
       body: JSON.stringify({ taskType, projectId, message })
     });
+    operation = { operationId: task.id, operationType: taskType, projectId };
     beginTaskSession(task);
     await openTaskSocket(task.id);
     const result = await requestRunner(task, state.currentTaskAbortController.signal);
+    // 导入任务创建时还没有项目 ID，只有成功落库后才能关联新项目的源码。
+    if (taskType === TASK_TYPE_IMPORT && result) operation.projectId = result.id;
     endTaskSession(taskType, MESSAGE_TASK_PANEL_DONE, result && result.message ? result.message : MESSAGE_TASK_COMPLETED, TASK_STATE_DONE);
     return result;
   } catch (error) {
@@ -1816,6 +1930,11 @@ async function executeTaskOperation(taskType, projectId, message, requestRunner)
     const failureMessage = state.taskStarting ? MESSAGE_TASK_START_FAILED : MESSAGE_TASK_FAILED;
     endTaskSession(taskType, MESSAGE_TASK_PANEL_FAILED, error.message || failureMessage, TASK_STATE_FAILED);
     throw error;
+  } finally {
+    if (operation?.operationId && session === state.projectSessionId) {
+      state.lastTaskLog = operation;
+      elements.lastTaskLogBtn.hidden = false;
+    }
   }
 }
 
@@ -2211,15 +2330,21 @@ async function openProjectHistoryDialog() {
   if (!state.currentProject) {
     return;
   }
+  const session = state.projectSessionId;
+  state.historyController?.abort();
+  const controller = new AbortController();
+  state.historyController = controller;
+  const current = () => !controller.signal.aborted && session === state.projectSessionId;
   state.currentProjectHistory = null;
   selectHistoryTab(HISTORY_TAB_OPERATIONS);
   elements.projectHistoryDialog.classList.add('open');
   elements.projectHistoryDialog.setAttribute('aria-hidden', 'false');
   elements.projectHistoryContent.innerHTML = '<div class="empty">正在读取项目历史...</div>';
   try {
-    const history = await api(`/api/projects/${state.currentProject.id}/history`);
-    renderProjectHistory(history);
+    const history = await api(`/api/projects/${state.currentProject.id}/history`, { signal: controller.signal });
+    if (current()) renderProjectHistory(history);
   } catch (error) {
+    if (!current()) return;
     elements.projectHistoryContent.innerHTML = '<div class="empty">项目历史读取失败</div>';
     notify(`${MESSAGE_PROJECT_HISTORY_LOAD_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
   }
@@ -2229,8 +2354,93 @@ async function openProjectHistoryDialog() {
  * 关闭项目历史弹窗。
  */
 function closeProjectHistoryDialog() {
+  state.historyController?.abort();
+  state.historyController = null;
+  if (elements.taskLogDialog.open) elements.taskLogDialog.close();
+  state.currentProjectHistory = null;
+  elements.projectHistoryContent.replaceChildren();
   elements.projectHistoryDialog.classList.remove('open');
   elements.projectHistoryDialog.setAttribute('aria-hidden', 'true');
+}
+
+/** 从时间线按需读取该次任务的完整记录，刷新失败时仍可查阅上次成功加载的内容。 */
+async function loadTaskLog(operation) {
+  const session = state.projectSessionId;
+  const projectId = operation.projectId;
+  state.taskLogController?.abort();
+  const controller = new AbortController();
+  state.taskLogController = controller;
+  const current = () => !controller.signal.aborted && elements.taskLogDialog.open && session === state.projectSessionId;
+  elements.reloadTaskLogBtn.disabled = true;
+  elements.taskLogStatus.textContent = '正在读取任务日志…';
+  try {
+    const logs = await api('/api/tasks/' + encodeURIComponent(operation.operationId) + '/logs', { signal: controller.signal });
+    if (!current()) return;
+    historyLog.clear(false);
+    for (const entry of logs) {
+      const status = getHistoryStatusMeta(entry.status);
+      const prefix = `[${formatProjectTime(entry.createdAt)}] [${status.label} · ${entry.progress}%]`;
+      historyLog.append(prefix + ' ' + (entry.message || ''), entry.status === HISTORY_STATUS_FAILED, projectId);
+    }
+    historyLog.updateToolbar();
+    elements.taskLogStatus.textContent = logs.length ? '按记录顺序显示，复制前请检查敏感信息。' : '此任务暂无日志。';
+  } catch (error) {
+    if (current()) elements.taskLogStatus.textContent = '读取任务日志失败，可点击刷新重试。' + error.message;
+  } finally {
+    if (current()) elements.reloadTaskLogBtn.disabled = false;
+  }
+}
+
+function openTaskLog(operation) {
+  const dialog = elements.taskLogDialog;
+  if (!operation?.operationId || dialog.open || state.taskLogController || !window.jarPatchAuth.getCurrentUser()) return;
+  if (operation.projectId && operation.projectId !== state.currentProject?.id) return;
+  elements.taskLogTitle.textContent = getTaskLabel(operation.operationType) + ' · 任务日志';
+  const projectLabel = operation.projectId ? state.currentProject.name : '未关联项目';
+  elements.taskLogMeta.textContent = projectLabel + ' · 操作 ID ' + operation.operationId;
+  historyLog.clear();
+  dialog.showModal();
+  const refresh = () => loadTaskLog(operation);
+  const copyId = async () => {
+    const request = state.taskLogController;
+    let message;
+    try {
+      await navigator.clipboard.writeText(operation.operationId);
+      message = '已复制操作 ID';
+    } catch (error) {
+      message = '复制操作 ID 失败：' + error.message;
+    }
+    if (dialog.open && request === state.taskLogController) elements.taskLogStatus.textContent = message;
+  };
+  elements.reloadTaskLogBtn.addEventListener('click', refresh);
+  elements.copyTaskIdBtn.addEventListener('click', copyId);
+  dialog.addEventListener('close', () => {
+    state.taskLogController?.abort();
+    state.taskLogController = null;
+    elements.reloadTaskLogBtn.removeEventListener('click', refresh);
+    elements.copyTaskIdBtn.removeEventListener('click', copyId);
+    historyLog.clear();
+    elements.taskLogMeta.textContent = '';
+    elements.taskLogStatus.textContent = '';
+  }, { once: true });
+  void refresh();
+}
+
+/** 只在产生日志的项目内查找源码，保留快速打开对同名文件和嵌套包的选择流程。 */
+function openLogLocation(query, projectId) {
+  if (!state.currentProject || projectId !== state.currentProject.id) {
+    showNotification('请先打开这条日志对应的项目', NOTICE_TYPE_INFO);
+    return;
+  }
+  if (state.currentTask || state.taskStarting) {
+    showNotification(MESSAGE_TASK_IN_PROGRESS, NOTICE_TYPE_INFO);
+    return;
+  }
+  if (elements.taskLogDialog.open) {
+    elements.taskLogDialog.close();
+    if (elements.projectHistoryDialog.classList.contains('open')) closeProjectHistoryDialog();
+  }
+  void quickOpen(query);
 }
 
 /**
@@ -2291,21 +2501,63 @@ function renderActiveProjectHistoryTab() {
     return;
   }
 
-  const operations = (history.operations || []).map((item) => {
+  renderOperationTimeline(history.operations || []);
+}
+
+/** 时间线按秒倒序，同一秒内的进度顺序不确定，合并时优先保留明确的终态。 */
+function renderOperationTimeline(operations) {
+  const summaries = new Map();
+  operations.forEach((item, index) => {
+    if (!item.operationId) return;
+    const previous = summaries.get(item.operationId);
+    if (previous === undefined ||
+        (operations[previous].status === HISTORY_STATUS_RUNNING && item.status !== HISTORY_STATUS_RUNNING)) {
+      summaries.set(item.operationId, index);
+    }
+  });
+  const rows = operations.map((item, index) => {
     const statusMeta = getHistoryStatusMeta(item.status);
     const operator = item.operator || DEFAULT_OPERATOR_NAME;
     return `
       <div class="history-item">
         <div class="history-item-head">
-          <strong>${escapeHtml(item.createdAt)} · ${escapeHtml(item.operationType)}</strong>
+          <strong>${escapeHtml(formatProjectTime(item.createdAt))} · ${escapeHtml(getTaskLabel(item.operationType))}</strong>
           <span class="history-status-badge ${statusMeta.className}">${escapeHtml(statusMeta.label)}</span>
           <span class="history-operator-tag">@${escapeHtml(operator)}</span>
+          ${item.operationId ? `<button class="mini-text-btn history-log-btn" type="button" data-log-index="${index}" aria-haspopup="dialog" aria-controls="taskLogDialog">查看日志</button>` : ''}
         </div>
         <span>操作 ID：${escapeHtml(item.operationId || '-')}</span>
         <span>${escapeHtml(item.details || '')}</span>
       </div>`;
   }).join('') || '<div class="empty">暂无操作记录</div>';
-  elements.projectHistoryContent.innerHTML = `<section class="history-section"><h3>操作时间线</h3>${operations}</section>`;
+  elements.projectHistoryContent.innerHTML = `
+    <section class="history-section">
+      <div class="history-operation-tools">
+        <strong>操作时间线</strong>
+        <label><input type="checkbox" class="history-merge" checked> 合并同一任务</label>
+        <label><input type="checkbox" class="history-failures"> 仅看失败</label>
+        <span role="status"></span>
+      </div>
+      ${rows}
+    </section>`;
+  const tools = elements.projectHistoryContent.querySelector('.history-operation-tools');
+  const items = elements.projectHistoryContent.querySelectorAll('.history-item');
+  const merge = tools.querySelector('.history-merge');
+  const failures = tools.querySelector('.history-failures');
+  const status = tools.querySelector('[role="status"]');
+  function filterOperations() {
+    let count = 0;
+    items.forEach((row, index) => {
+      const item = operations[index];
+      row.hidden = (merge.checked && item.operationId && summaries.get(item.operationId) !== index)
+        || (failures.checked && item.status !== HISTORY_STATUS_FAILED);
+      if (!row.hidden) count++;
+    });
+    status.textContent = count || !items.length ? '显示 ' + count + ' 条' : '当前记录中没有失败任务';
+    elements.projectHistoryContent.scrollTop = 0;
+  }
+  tools.addEventListener('change', filterOperations);
+  filterOperations();
 }
 
 /**
@@ -2647,8 +2899,7 @@ async function selectProject(project) {
   elements.currentProjectMeta.textContent = project.workspacePath;
   elements.currentProjectMeta.title = project.workspacePath;
   restoreWorkspaceControls();
-  elements.searchInput.disabled = false;
-  elements.searchBtn.disabled = false;
+  setProjectSearchDisabled(false);
   resetProjectSearch();
   elements.saveBtn.disabled = true;
   elements.saveBtn.classList.remove('busy');
@@ -2674,7 +2925,10 @@ async function selectProject(project) {
   } finally {
     if (state.projectSessionId === projectSessionId) elements.appShell.inert = false;
   }
-  if (state.projectSessionId === projectSessionId) await startLanguageIntelligence(project);
+  if (state.projectSessionId === projectSessionId) {
+    if (elements.followEditorFile.checked) void revealCurrentFile(false);
+    await startLanguageIntelligence(project);
+  }
 }
 
 /**
@@ -2763,7 +3017,7 @@ function resetCurrentProject() {
   elements.currentProjectMeta.textContent = MESSAGE_PROJECT_OPEN_TIP;
   elements.currentProjectMeta.title = '';
   restoreWorkspaceControls();
-  elements.searchBtn.disabled = true;
+  setProjectSearchDisabled(true);
   elements.saveBtn.disabled = true;
   elements.fileEncodingSelect.disabled = true;
   resetProjectSearch();
@@ -2791,6 +3045,7 @@ function resetCurrentProject() {
 async function loadTree(projectId) {
   const projectSessionId = state.projectSessionId;
   try {
+    state.visibleTreeLabels.clear();
     elements.fileTree.classList.add('empty');
     elements.fileTree.textContent = MESSAGE_FILE_TREE_LOADING;
     const tree = await api(`/api/projects/${projectId}/tree`);
@@ -2812,13 +3067,39 @@ function renderCurrentTree(keepScroll) {
   }
   const scrollTop = keepScroll ? elements.fileTree.scrollTop : 0;
   const scrollLeft = keepScroll ? elements.fileTree.scrollLeft : 0;
+  const focused = elements.fileTree.contains(document.activeElement) ? document.activeElement.dataset.path : undefined;
+  state.visibleTreeLabels.clear();
   const fragment = document.createDocumentFragment();
-  fragment.appendChild(renderTreeNode(state.currentTree));
+  fragment.appendChild(renderTreeNode(state.currentTree, focused));
   elements.fileTree.classList.remove('empty');
   elements.fileTree.innerHTML = '';
   elements.fileTree.appendChild(fragment);
   elements.fileTree.scrollTop = scrollTop;
   elements.fileTree.scrollLeft = scrollLeft;
+  const target = elements.fileTree.querySelector('[data-restore-focus]') ||
+    elements.fileTree.querySelector('.tree-label.active') || elements.fileTree.querySelector('.tree-label');
+  if (target) {
+    target.removeAttribute('data-restore-focus');
+    target.tabIndex = 0;
+    if (focused !== undefined) target.focus({ preventScroll: true });
+  }
+}
+
+/** 切换已展示的文件时只移动高亮，不重建其他目录或中断键盘导航。 */
+function syncTreeSelection() {
+  const previous = elements.fileTree.querySelector('.tree-label.active');
+  const active = state.visibleTreeLabels.get(state.currentFilePath);
+  if (previous === active) return;
+  previous?.classList.remove('active');
+  previous?.removeAttribute('aria-current');
+  if (!active) return;
+  active.classList.add('active');
+  active.setAttribute('aria-current', 'true');
+  if (!elements.fileTree.contains(document.activeElement)) {
+    const tabStop = elements.fileTree.querySelector('.tree-label[tabindex="0"]');
+    if (tabStop) tabStop.tabIndex = -1;
+    active.tabIndex = 0;
+  }
 }
 
 /**
@@ -2913,7 +3194,7 @@ function resolveCompactChain(node) {
   };
 }
 
-function renderTreeNode(node) {
+function renderTreeNode(node, focused) {
   const { tail, chain, displayName } = resolveCompactChain(node);
   const wrapper = document.createElement('div');
   const hasChildren = Boolean(tail.hasChildren);
@@ -2923,6 +3204,11 @@ function renderTreeNode(node) {
 
   const label = document.createElement('button');
   label.type = 'button';
+  label.tabIndex = -1;
+  label.dataset.path = tail.path;
+  state.visibleTreeLabels.set(tail.path, label);
+  if (focused !== undefined && chain.some(item => item.path === focused)) label.dataset.restoreFocus = '';
+  if (isActive) label.setAttribute('aria-current', 'true');
   const canOpen = hasChildren || tail.editable || tail.kind === 'DIRECTORY' || tail.kind === NESTED_XML_KIND;
   label.className = `tree-label ${canOpen ? '' : 'disabled'} ${isActive ? 'active' : ''}`.trim();
   label.title = tail.path || tail.name;
@@ -2931,6 +3217,10 @@ function renderTreeNode(node) {
   const icon = getTreeNodeIcon(tail, expanded);
   label.innerHTML = `<span class="tree-toggle">${toggle}</span><span class="tree-icon ${icon.className}" aria-hidden="true">${icon.svg}</span><span>${escapeHtml(displayName)}</span>`;
   label.addEventListener('click', () => handleTreeClick(tail, chain));
+  label.addEventListener('contextmenu', event => openTreeActions(event, tail));
+  label.addEventListener('keydown', event => {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openTreeActions(event, tail);
+  });
   if (tail.kind === 'BINARY' && isExtractedJarPath(tail.path)) {
     const row = document.createElement('div');
     row.className = 'tree-archive-row';
@@ -2950,32 +3240,141 @@ function renderTreeNode(node) {
   if (tail.childrenLoaded && tail.children && tail.children.length && expanded) {
     const children = document.createElement('div');
     children.className = 'tree-children';
-    tail.children.forEach((child) => children.appendChild(renderTreeNode(child)));
+    tail.children.forEach((child) => children.appendChild(renderTreeNode(child, focused)));
     wrapper.appendChild(children);
   }
   return wrapper;
 }
 
+/** 目录用自身作为范围，普通文件用父目录，子包以内部 XML 的虚拟目录为范围。 */
+function treeFolder(node) {
+  if (node.kind === 'DIRECTORY') return node.path + '/';
+  if (isExtractedJarPath(node.path)) return nestedXmlFolder(node.path);
+  return node.path.slice(0, node.path.lastIndexOf('/') + 1);
+}
+
+function nestedXmlFolder(treePath) {
+  const archive = treePath.slice('extracted/'.length).replace(/%/g, '%25').replace(/!/g, '%21');
+  return NESTED_XML_PATH_PREFIX + archive + NESTED_XML_SEPARATOR;
+}
+
+function openTreeActions(event, node) {
+  event.preventDefault();
+  if (!node.path || state.taskStarting || state.currentTask || workspaceOverlayOpen()) return;
+  const label = event.currentTarget;
+  const menu = elements.treeActions;
+  const session = state.projectSessionId;
+  const rect = label.getBoundingClientRect();
+  label.focus({ preventScroll: true });
+  document.getElementById('treeActionName').textContent = node.name;
+  const search = menu.querySelector('[data-tree-action="search"]');
+  const archive = node.kind === 'BINARY' && isExtractedJarPath(node.path);
+  search.hidden = node.path.startsWith(NESTED_XML_PATH_PREFIX) || archive ||
+    (node.kind !== 'DIRECTORY' && !node.editable);
+  menu.querySelector('[data-tree-action="browse"]').textContent =
+    archive ? '快速打开子包 XML' : '在此目录快速打开';
+  menu.showModal();
+  const x = event.clientX || Math.max(rect.left, elements.fileTree.getBoundingClientRect().left);
+  const y = event.clientY || rect.bottom;
+  menu.style.left = Math.max(0, Math.min(x, window.innerWidth - menu.offsetWidth)) + 'px';
+  menu.style.top = Math.max(0, Math.min(y, window.innerHeight - menu.offsetHeight)) + 'px';
+  const choose = click => {
+    const action = click.target.closest('[data-tree-action]')?.dataset.treeAction;
+    if (!action && click.target !== menu) return;
+    menu.close();
+    if (session !== state.projectSessionId) return;
+    if (action === 'browse') void quickOpen('', treeFolder(node));
+    if (action === 'name') void copyWorkspacePath(node.path.split('/').pop(), '已复制名称');
+    if (action === 'path') void copyWorkspacePath(node.path);
+    if (action === 'search') {
+      elements.searchPath.value = node.kind === 'DIRECTORY' ? node.path + '/' : node.path;
+      resetProjectSearch(false);
+      setSearchOptionsOpen(true);
+      elements.searchInput.focus();
+      elements.searchInput.select();
+    }
+  };
+  menu.addEventListener('click', choose);
+  menu.addEventListener('close', () => menu.removeEventListener('click', choose), { once: true });
+}
+
+/** 折叠目录不渲染子项，因此可直接沿可见节点移动，避免每按一次方向键就扫描整棵树。 */
+function adjacentTreeLabel(wrapper, backward) {
+  if (backward) {
+    let node = wrapper.previousElementSibling;
+    if (!node) return wrapper.parentElement.closest('.tree-node')?.querySelector('.tree-label');
+    while (node.lastElementChild.classList.contains('tree-children')) {
+      node = node.lastElementChild.lastElementChild;
+    }
+    return node.querySelector('.tree-label');
+  }
+  const child = wrapper.querySelector(':scope > .tree-children .tree-label');
+  if (child) return child;
+  let node = wrapper;
+  while (node && !node.nextElementSibling) node = node.parentElement.closest('.tree-node');
+  return node?.nextElementSibling?.querySelector('.tree-label');
+}
+
+/** 按显示顺序导航，合并目录和带替换按钮的子包各占一个位置。 */
+function navigateFileTree(event) {
+  const label = event.target.closest('.tree-label');
+  if (!label || event.isComposing || event.shiftKey || event.altKey || workspaceOverlayOpen()) return;
+  if (event.ctrlKey || event.metaKey) {
+    if (event.code === 'KeyC' && label.dataset.path) {
+      event.preventDefault();
+      void copyWorkspacePath(label.dataset.path);
+    }
+    return;
+  }
+  const wrapper = label.closest('.tree-node');
+  const expanded = label.getAttribute('aria-expanded');
+  let next;
+  switch (event.key) {
+    case 'ArrowDown':
+    case 'ArrowUp': next = adjacentTreeLabel(wrapper, event.key === 'ArrowUp'); break;
+    case 'Home': next = elements.fileTree.querySelector('.tree-label'); break;
+    case 'End': next = [...elements.fileTree.querySelectorAll('.tree-label')].at(-1); break;
+    case 'ArrowRight':
+      if (expanded === 'false') label.click();
+      else next = wrapper.querySelector(':scope > .tree-children .tree-label');
+      break;
+    case 'ArrowLeft':
+      if (expanded === 'true') label.click();
+      else next = wrapper.parentElement.closest('.tree-node')?.querySelector('.tree-label');
+      break;
+    default: return;
+  }
+  event.preventDefault();
+  if (next) {
+    next.focus({ preventScroll: true });
+    next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
 async function handleTreeClick(node, chain = [node]) {
+  if (state.taskStarting || state.currentTask || workspaceOverlayOpen()) return;
   const projectSessionId = state.projectSessionId;
+  const tree = state.currentTree;
+  const revision = state.treeRevision;
+  const currentTree = () => state.projectSessionId === projectSessionId && tree === state.currentTree &&
+    revision === state.treeRevision && !state.taskStarting && !state.currentTask;
   if (node.hasChildren) {
     if (state.expandedPaths.has(node.path)) {
+      state.treeRevision++;
       state.expandedPaths.delete(node.path);
     } else {
       try {
         let current = node;
         if (!current.childrenLoaded) {
           await loadTreeChildren(current);
-          if (state.projectSessionId !== projectSessionId) {
-            return;
-          }
+          if (!currentTree()) return;
         }
         if (node.kind === 'BINARY' && !node.hasChildren) {
           notify(MESSAGE_NESTED_JAR_NO_XML, NOTICE_TYPE_INFO);
           renderCurrentTree(true);
           return;
         }
-        chain.forEach((item) => state.expandedPaths.add(item.path));
+        const paths = chain.map(item => item.path);
         // 开启 Compact Folders 时自动预载单子目录链（如 com/example/service），一次点击直达包内容。
         if (state.compactFolders && current.path) {
           let depth = 0;
@@ -2987,16 +3386,15 @@ async function handleTreeClick(node, chain = [node]) {
             current = current.children[0];
             if (!current.childrenLoaded) {
               await loadTreeChildren(current);
-              if (state.projectSessionId !== projectSessionId) {
-                return;
-              }
+              if (!currentTree()) return;
             }
-            state.expandedPaths.add(current.path);
+            paths.push(current.path);
             depth++;
           }
         }
+        paths.forEach(path => state.expandedPaths.add(path));
       } catch (error) {
-        notify(`文件树加载失败：${error.message}`, NOTICE_TYPE_ERROR);
+        if (currentTree()) notify(`文件树加载失败：${error.message}`, NOTICE_TYPE_ERROR);
         return;
       }
     }
@@ -3004,7 +3402,9 @@ async function handleTreeClick(node, chain = [node]) {
     return;
   }
   if (node.editable || node.kind === NESTED_XML_KIND) {
-    void jumpToLocation(node);
+    if (await jumpToLocation(node) && !workspaceOverlayOpen()) {
+      (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
+    }
     return;
   }
   if (node.kind === 'SIGNATURE') {
@@ -3027,14 +3427,16 @@ async function loadTreeChildren(node) {
   if (!state.currentProject || node.childrenLoaded) {
     return;
   }
+  if (node.loadingChildren) return node.loadingChildren;
   const projectSessionId = state.projectSessionId;
-  const children = await api(`/api/projects/${state.currentProject.id}/tree/children?path=${encodeURIComponent(node.path)}`);
-  if (state.projectSessionId !== projectSessionId) {
-    return;
-  }
-  node.children = children;
-  node.childrenLoaded = true;
-  node.hasChildren = children.length > 0;
+  node.loadingChildren = api(`/api/projects/${state.currentProject.id}/tree/children?path=${encodeURIComponent(node.path)}`)
+    .then(children => {
+      if (state.projectSessionId !== projectSessionId) return;
+      node.children = children;
+      node.childrenLoaded = true;
+      node.hasChildren = children.length > 0;
+    }).finally(() => { delete node.loadingChildren; });
+  return node.loadingChildren;
 }
 
 async function openFile(node, encoding = null, initialViewState = null) {
@@ -3049,9 +3451,12 @@ async function openFile(node, encoding = null, initialViewState = null) {
   const project = state.currentProject;
   const projectSessionId = state.projectSessionId;
   const isCurrentRequest = () => state.projectSessionId === projectSessionId
-    && state.fileOpenRequestId === requestId;
+    && state.fileOpenRequestId === requestId
+    && (!node.searchSelection || (node.searchSelection === state.selectedSearchResult
+      && !elements.searchInput.disabled && !workspaceOverlayOpen()));
   try {
     let tab = state.openTabs.find(item => item.path === node.path);
+    const openingNewTab = !tab;
     let contentView;
     const reloadVersion = encoding && tab ? tab.model.getVersionId() : null;
     if (!tab || encoding) {
@@ -3080,8 +3485,9 @@ async function openFile(node, encoding = null, initialViewState = null) {
     });
     if (!tab) {
       const kind = node.path.startsWith(NESTED_XML_PATH_PREFIX) ? NESTED_XML_KIND : node.kind;
-      tab = { path: node.path, kind };
+      tab = { path: node.path, kind, pinned: node.pinned === true };
       state.openTabs.push(tab);
+      if (tab.pinned) groupPinnedTabs();
       state.closedTabs = state.closedTabs.filter(entry => entry.path !== tab.path);
     }
     if (contentView) {
@@ -3090,13 +3496,15 @@ async function openFile(node, encoding = null, initialViewState = null) {
         encoding: contentView.encoding, readOnly: Boolean(contentView.readOnly) });
     }
     state.currentFilePath = tab.path;
+    tab.lastVisit = ++state.tabVisitSequence;
     elements.fileEncodingSelect.value = tab.encoding;
     elements.fileEncodingSelect.disabled = isJavaSourceFile(tab.path);
     elements.editor.setReadOnly(tab.readOnly);
     elements.saveBtn.disabled = tab.readOnly;
-    if (state.openTabs.length > MAX_OPEN_EDITOR_TABS) {
-      const index = state.openTabs.findIndex(item => item !== tab && !tabIsDirty(item));
-      if (index >= 0) state.openTabs.splice(index, 1)[0].model.dispose();
+    const excess = state.openTabs.length - MAX_OPEN_EDITOR_TABS;
+    if (openingNewTab && excess > 0 && !editorSession?.loading) {
+      const oldest = otherSavedTabs().sort((a, b) => a.lastVisit - b.lastVisit);
+      releaseSavedTabs(oldest.slice(0, excess));
     }
     renderEditorBreadcrumb(node.path);
     const kindLabel = tab.kind === NESTED_XML_KIND
@@ -3111,7 +3519,8 @@ async function openFile(node, encoding = null, initialViewState = null) {
     updateDirtyIndicator();
     updateEditorActionButtons();
     elements.editorTabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    renderCurrentTree(true);
+    syncTreeSelection();
+    if (elements.followEditorFile.checked) void revealCurrentFile(false);
     return true;
   } catch (error) {
     if (isCurrentRequest()) {
@@ -3120,22 +3529,61 @@ async function openFile(node, encoding = null, initialViewState = null) {
   }
 }
 
+function setProjectSearchDisabled(disabled) {
+  elements.searchInput.disabled = disabled;
+  elements.searchFilterBtn.disabled = disabled;
+  elements.searchOptions.disabled = disabled;
+  elements.searchBtn.disabled = disabled;
+}
+
+function setSearchOptionsOpen(open) {
+  elements.searchOptions.hidden = !open;
+  elements.searchFilterBtn.setAttribute('aria-expanded', String(open));
+}
+
+function resetSearchFilters() {
+  elements.searchMode.value = SEARCH_MODE_ALL;
+  elements.searchCaseSensitive.checked = true;
+  elements.searchPath.value = '';
+}
+
+function updateSearchOptions() {
+  const path = elements.searchPath.value.trim();
+  const active = elements.searchMode.value !== SEARCH_MODE_ALL || !elements.searchCaseSensitive.checked || Boolean(path);
+  elements.resetSearchFiltersBtn.disabled = !active;
+  elements.searchFilterBtn.classList.toggle('active', active);
+  elements.searchFilterBtn.title = active ? [
+    elements.searchMode.selectedOptions[0].textContent,
+    elements.searchCaseSensitive.checked ? '区分大小写' : '忽略大小写',
+    path && '路径包含 ' + path
+  ].filter(Boolean).join(' · ') : SEARCH_OPTIONS_LABEL;
+  elements.searchFilterBtn.setAttribute('aria-label', elements.searchFilterBtn.title);
+}
+
 async function searchProject() {
   if (!state.currentProject || elements.searchInput.disabled) return;
   const keyword = elements.searchInput.value.trim();
   if (!keyword) {
-    clearSearchResults();
+    elements.searchInput.focus();
     notify(MESSAGE_SEARCH_KEYWORD_EMPTY, NOTICE_TYPE_INFO);
     return;
   }
   if (state.lastSearchKeyword === keyword && elements.searchResults.getAttribute('aria-busy') === 'true') return;
   const request = ++state.searchRequestId;
+  const controller = new AbortController();
+  state.searchController = controller;
   state.selectedSearchResult = null;
   state.lastSearchKeyword = keyword;
   elements.searchResults.setAttribute('aria-busy', 'true');
   showSearchMessage('正在搜索“' + keyword + '”…');
   try {
-    const results = await api(`/api/projects/${state.currentProject.id}/search?keyword=${encodeURIComponent(keyword)}`);
+    const params = new URLSearchParams({
+      keyword,
+      mode: elements.searchMode.value,
+      pathContains: elements.searchPath.value.trim(),
+      caseSensitive: String(elements.searchCaseSensitive.checked)
+    });
+    const results = await api(`/api/projects/${state.currentProject.id}/search?${params}`, { signal: controller.signal });
     if (request !== state.searchRequestId) return;
     renderSearchResults(results);
     notify(`${MESSAGE_SEARCH_SUCCESS}：${keyword}，返回 ${results.length} 条结果`, NOTICE_TYPE_SUCCESS);
@@ -3144,7 +3592,10 @@ async function searchProject() {
     showSearchMessage('搜索失败，可按 Enter 重试。');
     notify(`${MESSAGE_SEARCH_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
   } finally {
-    if (request === state.searchRequestId) elements.searchResults.removeAttribute('aria-busy');
+    if (request === state.searchRequestId) {
+      state.searchController = null;
+      elements.searchResults.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -3152,28 +3603,19 @@ async function searchProject() {
  * 对搜索结果预览文本进行 HTML 转义并安全高亮命中关键词。
  *
  * @param {string} preview 原始预览片段
- * @param {string} keyword 搜索关键词
+ * @param {RegExp} pattern 按搜索选项生成的字面量匹配模式
  * @returns {string} 高亮后的安全 HTML
  */
-function highlightSearchPreview(preview, keyword) {
+function highlightSearchPreview(preview, pattern) {
   const source = String(preview || '');
-  const query = String(keyword || '').trim();
-  if (!query) {
-    return escapeHtml(source);
-  }
   let cursor = 0;
   let output = '';
-  while (cursor < source.length) {
-    const matchIndex = source.indexOf(query, cursor);
-    if (matchIndex < 0) {
-      output += escapeHtml(source.slice(cursor));
-      break;
-    }
-    output += escapeHtml(source.slice(cursor, matchIndex));
-    output += `<mark class="search-hit">${escapeHtml(source.slice(matchIndex, matchIndex + query.length))}</mark>`;
-    cursor = matchIndex + query.length;
+  for (const match of source.matchAll(pattern)) {
+    output += escapeHtml(source.slice(cursor, match.index));
+    output += `<mark class="search-hit">${escapeHtml(match[0])}</mark>`;
+    cursor = match.index + match[0].length;
   }
-  return output;
+  return output + escapeHtml(source.slice(cursor));
 }
 
 function showSearchMessage(message) {
@@ -3201,9 +3643,32 @@ function addSearchGroupToggle(header) {
   header.appendChild(button);
 }
 
+function stepSearchResult(backward) {
+  if (elements.searchInput.disabled || workspaceOverlayOpen()) return;
+  const hits = [...elements.searchResults.querySelectorAll('.search-result')];
+  if (!hits.length) return;
+  const current = hits.findIndex(hit => hit.hasAttribute('aria-current'));
+  const start = current < 0 && backward ? 0 : current;
+  hits[(start + (backward ? -1 : 1) + hits.length) % hits.length].click();
+}
+
+function addSearchNavigation(header) {
+  for (const backward of [true, false]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mini-icon-btn';
+    button.title = backward ? '上一条搜索结果（Shift+F4）' : '下一条搜索结果（F4）';
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-keyshortcuts', backward ? 'Shift+F4' : 'F4');
+    button.textContent = backward ? '↑' : '↓';
+    button.addEventListener('click', () => stepSearchResult(backward));
+    header.appendChild(button);
+  }
+}
+
 function renderSearchResults(results) {
   if (!results.length) {
-    showSearchMessage('没有匹配项，请缩短关键词或检查大小写。');
+    showSearchMessage('没有匹配项，请检查关键词或调整搜索选项。');
     return;
   }
   const groups = new Map();
@@ -3211,8 +3676,21 @@ function renderSearchResults(results) {
     if (!groups.has(result.path)) groups.set(result.path, []);
     groups.get(result.path).push(result);
   }
-  const header = showSearchMessage(`显示 ${groups.size} 个文件中的 ${results.length} 条结果`);
+  const header = showSearchMessage(`${groups.size} 个文件 · ${results.length} 条`);
+  const status = header.querySelector('[role="status"]');
+  addSearchNavigation(header);
   if (groups.size > 1) addSearchGroupToggle(header);
+  if (results.length >= PROJECT_SEARCH_LIMIT) {
+    const note = document.createElement('span');
+    note.className = 'search-limit-note';
+    note.textContent = '已达显示上限，可在搜索选项中限定路径后重搜。';
+    header.appendChild(note);
+  }
+  const list = document.createElement('div');
+  list.className = 'search-results-list';
+  const literal = state.lastSearchKeyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(literal, elements.searchCaseSensitive.checked ? 'gu' : 'giu');
+  let position = 0;
   for (const [path, hits] of groups) {
     const group = document.createElement('details');
     group.className = 'search-file';
@@ -3222,45 +3700,62 @@ function renderSearchResults(results) {
     group.appendChild(summary);
 
     for (const result of hits) {
+      const number = ++position;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'search-result';
-      button.title = `${path} · 第 ${result.lineNumber} 行\n${result.preview}`;
-      button.innerHTML = `<strong>${Number(result.lineNumber)}</strong><span>${highlightSearchPreview(result.preview, state.lastSearchKeyword)}</span>`;
+      const label = result.fileNameMatch ? '文件名' : Number(result.lineNumber);
+      const location = result.fileNameMatch ? '文件名' : `第 ${result.lineNumber} 行，第 ${result.columnNumber} 列`;
+      button.title = `${path} · ${location}\n${result.preview}`;
+      button.innerHTML = `<strong>${label}</strong><span>${highlightSearchPreview(result.preview, pattern)}</span>`;
       button.setAttribute('aria-label', button.title);
       button.addEventListener('click', () => {
         if (elements.searchInput.disabled) return;
+        group.open = true;
         elements.searchResults.querySelector('[aria-current]')?.removeAttribute('aria-current');
         button.setAttribute('aria-current', 'location');
+        status.textContent = `${groups.size} 个文件 · ${number} / ${results.length} 条`;
+        button.scrollIntoView({ block: 'nearest' });
         void openSearchResult(result);
       });
       group.appendChild(button);
     }
-    elements.searchResults.appendChild(group);
+    list.appendChild(group);
   }
+  elements.searchResults.appendChild(list);
 }
 
 async function openSearchResult(result) {
   const request = state.searchRequestId;
+  const beforeOpen = state.fileOpenRequestId;
   state.selectedSearchResult = result;
-  const stillSelected = () => request === state.searchRequestId && result === state.selectedSearchResult && !elements.searchInput.disabled;
+  const stillSelected = () => request === state.searchRequestId && result === state.selectedSearchResult &&
+    beforeOpen === state.fileOpenRequestId && !elements.searchInput.disabled && !workspaceOverlayOpen();
   try {
-    await expandPathParents(result.path);
-    if (!stillSelected()) return;
-    if (state.currentTree) {
-      renderCurrentTree(true);
-    } else {
-      await loadTree(state.currentProject.id);
+    if (!state.visibleTreeLabels.has(result.path)) {
+      if (!state.currentTree) await loadTree(state.currentProject.id);
+      if (!stillSelected()) return;
+      if (state.currentTree && await expandPathParents(result.path, false, stillSelected)) renderCurrentTree(true);
     }
     if (!stillSelected()) return;
-    await jumpToLocation({ path: result.path, kind: 'SEARCH_RESULT', line: result.lineNumber });
+    const opened = await jumpToLocation({
+      path: result.path, kind: 'SEARCH_RESULT', searchSelection: result,
+      line: result.fileNameMatch ? undefined : result.lineNumber, column: result.columnNumber
+    });
+    if (opened && result.fileNameMatch && state.selectedSearchResult === result && !workspaceOverlayOpen()) {
+      (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
+    }
   } catch (error) {
     if (stillSelected()) notify(MESSAGE_FILE_OPEN_FAILED + '：' + error.message, NOTICE_TYPE_ERROR);
   }
 }
 
-async function expandPathParents(path, expandArchive = false) {
+async function expandPathParents(path, expandArchive = false, isCurrent = () => true) {
   const session = state.projectSessionId;
+  const tree = state.currentTree;
+  const revision = state.treeRevision;
+  const currentRequest = () => tree === state.currentTree && revision === state.treeRevision &&
+    session === state.projectSessionId && isCurrent();
   const nestedXml = path.startsWith(NESTED_XML_PATH_PREFIX);
   let treePath = expandArchive ? `${path}/` : path;
   if (nestedXml) {
@@ -3269,21 +3764,25 @@ async function expandPathParents(path, expandArchive = false) {
   }
   const parts = treePath.split('/');
   let current = '';
-  let currentNode = state.currentTree;
-  state.expandedPaths.add('');
+  let currentNode = tree;
+  const parents = [''];
   for (let index = 0; index < parts.length - 1; index++) {
     current = current ? `${current}/${parts[index]}` : parts[index];
-    state.expandedPaths.add(current);
+    parents.push(current);
     if (!currentNode) {
       continue;
     }
     if (!currentNode.childrenLoaded) {
       await loadTreeChildren(currentNode);
     }
-    if (session !== state.projectSessionId) return;
+    if (!currentRequest()) return false;
     currentNode = (currentNode.children || []).find((child) => child.path === current) || null;
   }
   if (currentNode && !currentNode.childrenLoaded) await loadTreeChildren(currentNode);
+  if (!currentRequest()) return false;
+  // 所有父级加载完成后一次性展开，避免快速切换或主动折叠时旧请求重新展开目录。
+  parents.forEach(parent => state.expandedPaths.add(parent));
+  return true;
 }
 
 /**
@@ -3704,7 +4203,7 @@ async function importArchive() {
       signal,
       body: JSON.stringify({ filePath, selectedNestedJars, taskId: task.id })
     }));
-    if (project) {
+    if (project && isCurrent()) {
       notify(`${MESSAGE_IMPORT_SUCCESS}：${project.name}`, NOTICE_TYPE_SUCCESS);
       await selectProject(project);
     }
@@ -3983,6 +4482,57 @@ function applyCompileMarkers(tab) {
   elements.editor.setCompileMarkers(tab.model, problems);
 }
 
+function normalizeIssueText(value) {
+  return value.toLowerCase().replaceAll('\\', '/');
+}
+
+function filterCompileProblems(resetScroll = true) {
+  const keyword = normalizeIssueText(elements.compileProblemQuery.value.trim());
+  const hideStale = elements.hideStaleProblems.checked;
+  const list = elements.compileDiagnosticList;
+  let visible = 0;
+  for (const button of list.children) {
+    button.hidden = (hideStale && state.staleCompilePaths.has(button.dataset.problemPath))
+      || (Boolean(keyword) && !normalizeIssueText(button.textContent).includes(keyword));
+    if (!button.hidden) visible++;
+  }
+  const count = keyword || hideStale ? `筛选后 ${visible} / ${list.childElementCount}` : visible;
+  elements.compileDiagnostics.querySelector('summary').textContent = `编译问题（${count}）`;
+  elements.resetCompileFiltersBtn.hidden = visible > 0 || !list.childElementCount;
+  elements.prevCompileProblemBtn.disabled = !visible;
+  elements.nextCompileProblemBtn.disabled = !visible;
+  elements.copyCompileProblemsBtn.disabled = !visible;
+  if (resetScroll) list.scrollTop = 0;
+}
+
+function stepCompileProblem(backward) {
+  const buttons = elements.compileDiagnosticList.children;
+  const count = buttons.length;
+  let index = state.compileProblemIndex < 0 && backward ? 0 : state.compileProblemIndex;
+  // 保留原始顺序。编辑中的文件被隐藏后，仍从它的相邻问题继续。
+  for (let step = 0; step < count; step++) {
+    index = (index + (backward ? -1 : 1) + count) % count;
+    if (!buttons[index].hidden) {
+      buttons[index].click();
+      return;
+    }
+  }
+  elements.compileDiagnostics.open = true;
+  elements.resetCompileFiltersBtn.focus();
+}
+
+async function copyCompileProblems() {
+  const problems = Array.from(elements.compileDiagnosticList.querySelectorAll('button:not([hidden])'));
+  if (!problems.length) return;
+  const diagnostics = state.compileProblems;
+  try {
+    await navigator.clipboard.writeText(problems.map(button => button.textContent).join('\n'));
+    if (diagnostics === state.compileProblems) notify(`已复制 ${problems.length} 条编译问题`, NOTICE_TYPE_SUCCESS);
+  } catch (error) {
+    if (diagnostics === state.compileProblems) notify(`${MESSAGE_PROBLEM_COPY_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
+  }
+}
+
 function renderCompileDiagnostics(diagnostics = []) {
   state.compileProblems = diagnostics;
   state.compileProblemIndex = -1;
@@ -3992,25 +4542,32 @@ function renderCompileDiagnostics(diagnostics = []) {
     applyCompileMarkers(tab);
   }
   const panel = elements.compileDiagnostics;
+  elements.compileProblemQuery.value = '';
+  elements.hideStaleProblems.checked = false;
   elements.compileDiagnosticList.replaceChildren();
   panel.hidden = !diagnostics.length;
   panel.open = Boolean(diagnostics.length);
-  panel.querySelector('summary').textContent = '编译问题（' + diagnostics.length + '）';
   const session = state.projectSessionId;
-  for (const problem of diagnostics) {
+  for (const [index, problem] of diagnostics.entries()) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = problem.archive + ' · ' + problem.path + ' (' + problem.line + ') · '
       + problem.origin + ' · ' + problem.message;
     button.dataset.problemPath = problem.path;
-    if (state.staleCompilePaths.has(problem.path)) button.textContent += '（上次编译）';
+    if (state.staleCompilePaths.has(problem.path)) button.textContent += LABEL_STALE_PROBLEM;
     button.addEventListener('click', async () => {
-      if (session !== state.projectSessionId) return;
-      state.compileProblemIndex = diagnostics.indexOf(problem);
-      await jumpToLocation({ path: problem.path, kind: 'SOURCE', line: problem.line });
+      if (session !== state.projectSessionId || state.taskStarting || state.currentTask || button.hidden) return;
+      elements.compileDiagnosticList.children[state.compileProblemIndex]?.removeAttribute('aria-current');
+      state.compileProblemIndex = index;
+      if (panel.open) button.scrollIntoView({ block: 'nearest' });
+      const opened = await jumpToLocation({ path: problem.path, kind: 'SOURCE', line: problem.line });
+      if (opened && diagnostics === state.compileProblems && index === state.compileProblemIndex) {
+        button.setAttribute('aria-current', 'true');
+      }
     });
     elements.compileDiagnosticList.appendChild(button);
   }
+  filterCompileProblems();
 }
 
 async function saveAllDrafts(session, reportSuccess = false) {
@@ -4178,8 +4735,7 @@ async function replaceNestedArchive(targetPath = null) {
 /** 关闭替换目标的旧源码和 XML 标签，其他子包和主包的标签继续保留。 */
 function forgetReplacedArchiveTabs(treePath) {
   const archive = treePath.slice('extracted/'.length);
-  const encodedArchive = archive.replace(/%/g, '%25').replace(/!/g, '%21');
-  const xmlPrefix = NESTED_XML_PATH_PREFIX + encodedArchive + NESTED_XML_SEPARATOR;
+  const xmlPrefix = nestedXmlFolder(treePath);
   const sourcePrefix = `sources/nested-jars/${archive}/`;
   const belongsToArchive = tab => tab.path.startsWith(xmlPrefix) || tab.path.startsWith(sourcePrefix);
   if (lastEditLocation && belongsToArchive(lastEditLocation)) lastEditLocation = null;
@@ -4212,7 +4768,6 @@ async function importPatchDirectory() {
   }
   const projectId = state.currentProject.id;
   const projectSessionId = state.projectSessionId;
-  const dialog = elements.patchDirectoryDialog;
   state.patchDirectoryOpening = true;
   restoreWorkspaceControls();
   try {
@@ -4221,34 +4776,8 @@ async function importPatchDirectory() {
       return;
     }
 
-    elements.patchDirectoryPath.textContent = directory;
-    elements.patchDirectoryEntries.replaceChildren();
-    elements.patchDirectoryStatus.textContent = '正在匹配包内类…';
-    elements.applyPatchDirectoryBtn.disabled = true;
-    dialog.returnValue = '';
-    dialog.showModal();
-    const closed = new Promise((resolve) => {
-      dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
-    });
-    const previewRequest = api(`/api/projects/${projectId}/patch-directory/preview`, {
-      method: 'POST',
-      body: JSON.stringify({ directory })
-    }).then((preview) => ({ preview }), (error) => ({ error }));
-    const scan = await Promise.race([previewRequest, closed.then(() => null)]);
-    if (!scan || !dialog.open || state.projectSessionId !== projectSessionId) {
-      return;
-    }
-    if (scan.error) {
-      elements.patchDirectoryStatus.textContent = `无法预览补丁目录：${scan.error.message}`;
-      elements.patchDirectoryStatus.focus();
-      await closed;
-      return;
-    }
-
-    const preview = scan.preview;
-    renderPatchDirectoryPreview(preview);
-    const decision = await closed;
-    if (decision !== 'apply' || !preview.applicable || state.projectSessionId !== projectSessionId || hasDrafts()) {
+    const preview = await confirmPatchDirectory(projectId, projectSessionId, directory);
+    if (!preview || state.projectSessionId !== projectSessionId || hasDrafts()) {
       return;
     }
     const result = await executeTaskOperation(TASK_TYPE_PATCH_DIRECTORY, projectId, '开始应用补丁目录',
@@ -4261,6 +4790,7 @@ async function importPatchDirectory() {
     if (result && state.projectSessionId === projectSessionId) {
       notify(`已应用 ${result.changedFiles.length} 个 class，点击「导出」生成新包`, NOTICE_TYPE_SUCCESS);
       await loadTree(projectId);
+      if (state.projectSessionId === projectSessionId && elements.followEditorFile.checked) void revealCurrentFile(false);
     }
   } catch (error) {
     notify(`补丁目录处理失败：${error.message}`, NOTICE_TYPE_ERROR);
@@ -4273,18 +4803,107 @@ async function importPatchDirectory() {
   }
 }
 
+/** 一次弹窗只保留最近一次检查结果。关闭时中断未完成的预览请求并解绑本轮事件。 */
+async function confirmPatchDirectory(projectId, session, directory) {
+  const dialog = elements.patchDirectoryDialog;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const current = () => !signal.aborted && dialog.open && session === state.projectSessionId;
+  let preview = null;
+  let scanning = false;
+
+  async function scan() {
+    if (!current() || scanning) return;
+    scanning = true;
+    preview = null;
+    if (document.activeElement === elements.rescanPatchDirectoryBtn) elements.patchDirectoryStatus.focus();
+    elements.rescanPatchDirectoryBtn.disabled = true;
+    elements.applyPatchDirectoryBtn.disabled = true;
+    elements.applyPatchDirectoryBtn.textContent = LABEL_APPLY_PATCH;
+    elements.patchDirectoryStatus.textContent = '正在匹配包内类…';
+    elements.patchDirectoryFilters.hidden = true;
+    elements.patchDirectoryQuery.value = '';
+    elements.patchProblemsOnly.checked = false;
+    elements.patchCopyStatus.textContent = '';
+    elements.patchDirectoryEntries.replaceChildren();
+    try {
+      const result = await api(`/api/projects/${projectId}/patch-directory/preview`, {
+        method: 'POST', signal,
+        body: JSON.stringify({ directory })
+      });
+      if (!current()) return;
+      renderPatchDirectoryPreview(result);
+      preview = result;
+    } catch (error) {
+      if (!current()) return;
+      elements.patchDirectoryStatus.textContent = `无法预览补丁目录：${error.message}`;
+    } finally {
+      scanning = false;
+      if (current()) elements.rescanPatchDirectoryBtn.disabled = false;
+    }
+  }
+
+  async function copyProblems() {
+    const source = preview;
+    if (!source) return;
+    const issues = source.entries.filter(entry => entry.problem);
+    const lines = issues.map(entry =>
+      [entry.input, entry.className, ...entry.targets, entry.problem].filter(Boolean).join(' · '));
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      if (current() && source === preview) elements.patchCopyStatus.textContent = `已复制 ${issues.length} 项问题`;
+    } catch (error) {
+      if (current() && source === preview) elements.patchCopyStatus.textContent = `${MESSAGE_PROBLEM_COPY_FAILED}：${error.message}`;
+    }
+  }
+
+  elements.patchDirectoryPath.textContent = directory;
+  dialog.returnValue = '';
+  dialog.showModal();
+  try {
+    elements.rescanPatchDirectoryBtn.addEventListener('click', scan, { signal });
+    elements.copyPatchProblemsBtn.addEventListener('click', copyProblems, { signal });
+    void scan();
+    await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    return dialog.returnValue === 'apply' && preview?.applicable ? preview : null;
+  } finally {
+    controller.abort();
+    elements.patchDirectoryEntries.replaceChildren();
+    elements.patchDirectoryPath.textContent = '';
+  }
+}
+
+function filterPatchDirectory() {
+  const keyword = normalizeIssueText(elements.patchDirectoryQuery.value.trim());
+  const problemsOnly = elements.patchProblemsOnly.checked;
+  const list = elements.patchDirectoryEntries;
+  let visible = 0;
+  for (const row of list.children) {
+    row.hidden = (problemsOnly && !row.querySelector('.patch-directory-problem'))
+      || (Boolean(keyword) && !Array.from(row.children).some(field => normalizeIssueText(field.textContent).includes(keyword)));
+    if (!row.hidden) visible++;
+  }
+  elements.patchDirectoryCount.textContent = visible
+    ? `${visible} / ${list.childElementCount} 项` : '没有符合条件的补丁';
+  elements.resetPatchFiltersBtn.hidden = visible > 0;
+  list.scrollTop = 0;
+}
+
 /** 使用文本节点展示外部文件名、目标和阻塞原因。 */
 function renderPatchDirectoryPreview(preview) {
   const blocked = preview.entries.filter((entry) => entry.problem).length;
   const additions = preview.entries.filter((entry) => entry.addition && !entry.problem).length;
+  const total = preview.entries.length;
   elements.patchDirectoryPath.textContent = preview.directory;
-  elements.patchDirectoryStatus.textContent = blocked
-    ? `${blocked} 项需要处理，修正后请重新选择目录。`
-    : `替换 ${preview.entries.length - additions} 项，新增 ${additions} 项。应用后可导出新包，Java 源码可能同时生成内部类。`;
+  elements.patchDirectoryStatus.textContent = !total ? '目录中没有可应用的补丁。添加 .java 或 .class 文件后点击「重新检查目录」。'
+    : `替换 ${total - additions - blocked} 项，新增 ${additions} 项。` + (blocked
+      ? `${blocked} 项需要处理，修正后点击「重新检查目录」。`
+      : '筛选仅影响显示，应用时会处理目录中的全部补丁。');
   const rows = preview.entries.map((entry) => {
     const item = document.createElement('li');
     const title = document.createElement('strong');
-    title.textContent = entry.addition && !entry.problem ? `新增 · ${entry.input}` : entry.input;
+    const label = entry.problem ? '待处理' : entry.addition ? '新增' : '替换';
+    title.textContent = `${label} · ${entry.input}`;
     item.append(title);
     if (entry.className) {
       const name = document.createElement('span');
@@ -4305,10 +4924,12 @@ function renderPatchDirectoryPreview(preview) {
     return item;
   });
   elements.patchDirectoryEntries.replaceChildren(...rows);
+  elements.patchDirectoryFilters.hidden = !total;
+  elements.patchProblemsOnly.disabled = !blocked;
+  elements.copyPatchProblemsBtn.disabled = !blocked;
   elements.applyPatchDirectoryBtn.disabled = !preview.applicable;
-  if (blocked) {
-    elements.patchDirectoryStatus.focus();
-  }
+  if (preview.applicable) elements.applyPatchDirectoryBtn.textContent = `应用全部 ${total} 项`;
+  filterPatchDirectory();
 }
 
 function patchFileStatus(diff, hasDraft) {
@@ -4325,195 +4946,80 @@ function patchFileStatus(diff, hasDraft) {
   return { label: '当前版本已编译', pending: false };
 }
 
-async function editPatchFile(path, session) {
+async function editPatchFile(path, session, position = null) {
   if (!elements.diffDialog.open || state.projectSessionId !== session) return;
   elements.diffDialog.close('edit');
-  const location = { path, kind: isJavaSourceFile(path) ? 'JAVA' : 'RESOURCE' };
+  const location = { path, kind: isJavaSourceFile(path) ? 'JAVA' : 'RESOURCE',
+    line: position?.lineNumber, column: position?.column };
   if (await jumpToLocation(location) && state.projectSessionId === session && state.currentFilePath === path) {
     if (state.unicodePreviewOpen) closeUnicodePreview();
     elements.editor.focus();
   }
 }
 
-/** 在既有差异报告中，将草稿、磁盘源码与该源码最近编译的 class 按完整路径关联。 */
-function renderPatchStatuses(fileDiffs) {
-  const byPath = new Map(fileDiffs.map(diff => [diff.path, diff]));
-  const drafts = new Set(state.openTabs.filter(tabIsDirty).map(tab => tab.path));
-  for (const path of drafts) {
-    if (!byPath.has(path)) byPath.set(path, { path });
-  }
-  if (!byPath.size) return;
-  const session = state.projectSessionId;
-  const section = document.getElementById('patchStatusTemplate').content.firstElementChild.cloneNode(true);
-  const container = section.querySelector('.patch-status-rows');
-  const query = section.querySelector('[type="search"]');
-  const pendingOnly = section.querySelector('[type="checkbox"]');
-  const summary = section.querySelector('[role="status"]');
-  const rows = [];
-  for (const diff of byPath.values()) {
-    const entries = diff.compiledEntries || [];
-    const hasDraft = drafts.has(diff.path);
-    const status = patchFileStatus(diff, hasDraft);
-    let target = state.currentProject.name;
-    const nestedPrefix = 'sources/nested-jars/';
-    const archiveEnd = diff.path.toLowerCase().indexOf('.jar/', nestedPrefix.length);
-    if (diff.path.startsWith(nestedPrefix) && archiveEnd >= 0) {
-      target = diff.path.slice(nestedPrefix.length, archiveEnd + 4);
-    } else if (diff.path.startsWith(NESTED_XML_PATH_PREFIX)) {
-      target = diff.path.slice(NESTED_XML_PATH_PREFIX.length).split(NESTED_XML_SEPARATOR)[0].replace(/%21/g, '!').replace(/%25/g, '%');
-    }
-    const row = document.createElement('div');
-    const canOpen = hasDraft || (diff.status !== 'DELETED' && !isExtractedJarPath(diff.path));
-    const path = document.createElement(canOpen ? 'button' : 'span');
-    path.textContent = diff.path;
-    if (canOpen) {
-      path.type = 'button';
-      path.className = 'patch-file-link';
-      path.title = '在编辑器中打开 ' + diff.path;
-      path.addEventListener('click', () => void editPatchFile(diff.path, session));
-    }
-    row.append(status.label + ' · ', path, ' → ' + target);
-    container.append(row);
-    rows.push({ row, pending: status.pending, text: (diff.path + '\n' + target).toLowerCase() });
-    if (entries.length) {
-      const outputs = document.createElement('details');
-      const title = document.createElement('summary');
-      title.textContent = '最近编译产物（' + entries.length + '）';
-      const paths = document.createElement('pre');
-      paths.textContent = entries.map(entry => (entry.removed ? '已移除 · ' : '') + entry.path).join('\n');
-      outputs.append(title, paths);
-      row.append(outputs);
-    }
-  }
-  function applyFilter() {
-    const keyword = query.value.trim().toLowerCase().replaceAll('\\', '/');
-    let visible = 0;
-    for (const { row, pending, text } of rows) {
-      row.hidden = (pendingOnly.checked && !pending) || !text.includes(keyword);
-      if (!row.hidden) visible++;
-    }
-    summary.textContent = visible ? visible + ' / ' + rows.length + ' 个文件' : '没有符合条件的文件（共 ' + rows.length + ' 个）';
-  }
-  query.addEventListener('input', applyFilter);
-  pendingOnly.addEventListener('change', applyFilter);
-  applyFilter();
-  elements.diffContent.append(section);
-}
-
-function renderDiffReport(report) {
-  const sourceDiffs = report.sourceDiffs || [];
-  const resourceDiffs = report.resourceDiffs || [];
-  const artifacts = report.compiledArtifacts || [];
-  const diffViews = new Map();
-  const draftCount = state.openTabs.filter(tabIsDirty).length;
-  elements.diffDialogSummary.textContent = `已保存差异：源码 ${sourceDiffs.length} 项 · 资源 ${resourceDiffs.length} 项 · class ${artifacts.length} 项` +
-    (draftCount ? ' · 未保存草稿 ' + draftCount + ' 个' : '');
-  elements.diffContent.replaceChildren();
-
-  const fileDiffs = [...sourceDiffs, ...resourceDiffs];
-  renderPatchStatuses(fileDiffs);
-  for (const diff of fileDiffs) {
-    const details = document.createElement('details');
-    details.className = 'diff-item';
-    const summary = document.createElement('summary');
-    const statusMeta = DIFF_STATUS_LABEL_MAP[diff.status] || { label: diff.status || '变更', className: 'diff-modified' };
-    const badge = document.createElement('span');
-    badge.className = `diff-status-badge ${statusMeta.className}`;
-    badge.textContent = statusMeta.label;
-    summary.appendChild(badge);
-    summary.appendChild(document.createTextNode(diff.path));
-    details.appendChild(summary);
-
-    const labels = document.createElement('div');
-    labels.className = 'diff-side-labels';
-    for (const [title, content] of [['导入基线', diff.originalContent], ['当前内容', diff.currentContent]]) {
-      const label = document.createElement('span');
-      label.textContent = content == null ? `${title}（文件不存在）` : title;
-      labels.appendChild(label);
-    }
-    details.appendChild(labels);
-
-    if (diff.originalContent != null && diff.currentContent != null
-        && diff.originalContent.replace(/\r\n?/g, '\n') === diff.currentContent.replace(/\r\n?/g, '\n')) {
-      const note = document.createElement('p');
-      note.className = 'diff-note';
-      note.textContent = MESSAGE_DIFF_METADATA_ONLY;
-      details.appendChild(note);
-    }
-
-    const editorHost = document.createElement('div');
-    editorHost.className = 'diff-editor-host';
-    details.appendChild(editorHost);
-    details.addEventListener('toggle', () => {
-      const view = diffViews.get(details);
-      if (details.open && elements.diffDialog.open && details.isConnected) {
-        if (!view) {
-          diffViews.set(details, window.jarPatchEditor.createDiffView(editorHost, diff));
-        }
-      } else if (view) {
-        view.dispose();
-        diffViews.delete(details);
-      }
-    });
-    elements.diffContent.appendChild(details);
-  }
-
-  if (artifacts.length > 0) {
-    const artifactSection = document.createElement('section');
-    artifactSection.className = 'diff-artifacts';
-    const title = document.createElement('strong');
-    title.textContent = '已提交 class 清单';
-    const content = document.createElement('pre');
-    content.textContent = artifacts.join('\n');
-    artifactSection.appendChild(title);
-    artifactSection.appendChild(content);
-    elements.diffContent.appendChild(artifactSection);
-  }
-
-  if (fileDiffs.length === 0 && artifacts.length === 0 && !hasDrafts()) {
-    const empty = document.createElement('div');
-    empty.className = 'diff-empty';
-    empty.textContent = MESSAGE_DIFF_EMPTY;
-    elements.diffContent.appendChild(empty);
-  }
-  return diffViews;
-}
-
 async function openDiffDialog(forExport = false) {
   const project = state.currentProject;
-  if (!project || elements.diffContent.hasChildNodes()) {
+  if (!project || state.currentTask || state.taskStarting || workspaceOverlayOpen() || elements.diffContent.hasChildNodes()) {
     return false;
   }
-  const projectSessionId = state.projectSessionId;
-  const requestId = ++state.diffRequestId;
-  let report;
-  try {
-    report = await api(`/api/projects/${project.id}/diff`);
-  } catch (error) {
-    if (projectSessionId === state.projectSessionId && requestId === state.diffRequestId) {
-      notify(`${MESSAGE_DIFF_LOAD_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
-    }
-    return false;
-  }
-  if (projectSessionId !== state.projectSessionId || requestId !== state.diffRequestId) {
-    return false;
-  }
-
-  const diffViews = renderDiffReport(report);
+  const session = state.projectSessionId;
   const dialog = elements.diffDialog;
-  elements.continueExportBtn.hidden = !forExport;
-  dialog.returnValue = '';
-  dialog.showModal();
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => {
-      for (const view of diffViews.values()) {
-        view.dispose();
+  const filters = document.getElementById('diffFilters');
+  const controller = new AbortController();
+  const { signal } = controller;
+  const current = () => dialog.open && !signal.aborted && session === state.projectSessionId;
+  let disposeReview;
+  async function loadReview() {
+    elements.diffDialogSummary.textContent = '正在核对工作区与导入基线…';
+    elements.diffContent.setAttribute('aria-busy', 'true');
+    elements.diffContent.replaceChildren();
+    try {
+      const report = await api(`/api/projects/${project.id}/diff`, { signal });
+      if (!current()) return;
+      if (forExport && hasDrafts()) {
+        dialog.close('draft');
+        notify(MESSAGE_UNSAVED_CHANGES_BLOCK_ACTION, NOTICE_TYPE_INFO);
+        return;
       }
-      diffViews.clear();
-      elements.diffContent.replaceChildren();
-      resolve(forExport && dialog.returnValue === elements.continueExportBtn.value);
-    }, { once: true });
-  });
+      disposeReview = renderDiffReport(report, forExport, signal);
+      filters.hidden = false;
+      elements.continueExportBtn.disabled = false;
+    } catch (error) {
+      if (!current()) return;
+      elements.diffDialogSummary.textContent = MESSAGE_DIFF_LOAD_FAILED;
+      const detail = document.createElement('div');
+      detail.className = 'diff-empty';
+      detail.textContent = error.message;
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'tool-btn';
+      retry.textContent = '重新读取';
+      retry.addEventListener('click', loadReview, { once: true });
+      elements.diffContent.replaceChildren(detail, retry);
+      appendLog(MESSAGE_DIFF_LOAD_FAILED + '：' + error.message, true);
+    } finally {
+      if (current()) elements.diffContent.removeAttribute('aria-busy');
+    }
+  }
+  document.getElementById('diffDialogTitle').textContent = forExport ? '导出前差异确认' : '项目差异';
+  document.getElementById('diffExportHint').hidden = !forExport;
+  filters.hidden = true;
+  for (const button of dialog.querySelectorAll('.modal-header-actions .tool-btn')) button.disabled = true;
+  elements.continueExportBtn.hidden = !forExport;
+  elements.continueExportBtn.disabled = true;
+  dialog.returnValue = '';
+  try {
+    dialog.showModal();
+    void loadReview();
+    await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    return Boolean(forExport && disposeReview && session === state.projectSessionId &&
+      dialog.returnValue === elements.continueExportBtn.value);
+  } finally {
+    controller.abort();
+    disposeReview?.();
+    elements.diffContent.removeAttribute('aria-busy');
+    elements.diffContent.replaceChildren();
+  }
 }
 
 function setExportResultPath(filePath) {
@@ -4669,9 +5175,16 @@ function updateSearchClearButton() {
  */
 function resetProjectSearch(clearInput = true) {
   ++state.searchRequestId;
+  state.searchController?.abort();
+  state.searchController = null;
   state.lastSearchKeyword = '';
   state.selectedSearchResult = null;
-  if (clearInput) elements.searchInput.value = '';
+  if (clearInput) {
+    elements.searchInput.value = '';
+    resetSearchFilters();
+    setSearchOptionsOpen(false);
+  }
+  updateSearchOptions();
   elements.searchResults.replaceChildren();
   elements.searchResults.removeAttribute('aria-busy');
   updateSearchClearButton();
@@ -4689,6 +5202,7 @@ function collapseFileTree() {
   if (!state.currentTree) {
     return;
   }
+  state.treeRevision++;
   state.expandedPaths = new Set(['']);
   renderCurrentTree(false);
 }
@@ -4714,6 +5228,7 @@ function setLogPanelHeight(height, persist) {
   const clamped = Math.min(Math.max(Math.round(height), LOG_PANEL_MIN_HEIGHT), LOG_PANEL_MAX_HEIGHT);
   state.logPanelHeight = clamped;
   document.documentElement.style.setProperty('--log-panel-height', `${clamped}px`);
+  liveLog.scrollToLatest();
   if (persist) {
     localStorage.setItem(STORAGE_KEY_LOG_HEIGHT, String(clamped));
   }
@@ -4730,6 +5245,7 @@ function setLogPanelCollapsed(collapsed, persist) {
   elements.workspace.classList.toggle('log-collapsed', state.logPanelCollapsed);
   elements.toggleLogBtn.textContent = state.logPanelCollapsed ? BUTTON_TEXT_LOG_EXPAND : BUTTON_TEXT_LOG_COLLAPSE;
   elements.toggleLogBtn.setAttribute('aria-expanded', String(!state.logPanelCollapsed));
+  if (!state.logPanelCollapsed) liveLog.scrollToLatest();
   if (persist) {
     localStorage.setItem(STORAGE_KEY_LOG_COLLAPSED, state.logPanelCollapsed ? '1' : '0');
   }
@@ -4773,30 +5289,6 @@ function endLogResize() {
 }
 
 /**
- * 复制当前执行日志到系统剪贴板。
- */
-async function copyLogOutput() {
-  const content = elements.logOutput.textContent || '';
-  if (!content.trim()) {
-    notify(MESSAGE_LOG_EMPTY_TO_COPY, NOTICE_TYPE_INFO);
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(content);
-    notify(MESSAGE_LOG_COPIED, NOTICE_TYPE_SUCCESS);
-  } catch (error) {
-    notify(`${MESSAGE_LOG_COPY_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
-  }
-}
-
-/**
- * 清空当前界面显示的执行日志。
- */
-function clearLogOutput() {
-  elements.logOutput.textContent = '';
-}
-
-/**
  * 按 ID 关闭对应的非原生自定义弹窗。
  *
  * @param {string} modalId 弹窗 DOM ID
@@ -4825,6 +5317,7 @@ function closeModalById(modalId) {
  * 退出登录或会话失效时，收起所有已打开的工作台非阻塞弹窗。
  */
 function closeAllWorkbenchOverlays() {
+  if (elements.treeActions.open) elements.treeActions.close();
   if (elements.helpDialog.open) elements.helpDialog.close();
   if (state.currentInspection) elements.cancelDecompileBtn.click();
   setMoreToolsOpen(false);
@@ -4934,7 +5427,11 @@ function endTreeResize() {
 }
 
 function notify(message, type = NOTICE_TYPE_INFO) {
-  appendLog(message);
+  appendLog(message, type === NOTICE_TYPE_ERROR);
+  showNotification(message, type);
+}
+
+function showNotification(message, type) {
   const item = document.createElement('div');
   item.className = `notification ${type}`;
   item.textContent = message;
@@ -4945,15 +5442,10 @@ function notify(message, type = NOTICE_TYPE_INFO) {
   }, TOAST_AUTO_CLOSE_MS);
 }
 
-function appendLog(message) {
+function appendLog(message, failed = false) {
   const time = new Date().toLocaleTimeString(CHINA_LOCALE, LOG_TIME_FORMAT_OPTIONS);
-  const output = elements.logOutput;
-  // 增量追加避免整段历史二次方拼接；超限后丢弃最早内容，防止长任务日志无界增长。
-  output.insertAdjacentText('beforeend', `[${time}] ${message}\n`);
-  if (output.textContent.length > LOG_OUTPUT_MAX_CHARS) {
-    output.textContent = output.textContent.slice(-LOG_OUTPUT_MAX_CHARS);
-  }
-  output.scrollTop = output.scrollHeight;
+  const projectId = state.currentTask ? state.currentTask.projectId : state.currentProject?.id;
+  liveLog.append(`[${time}] ${message}`, failed, projectId);
 }
 
 function formatProjectTime(value) {
@@ -5000,9 +5492,37 @@ document.addEventListener('click', (event) => {
   }
 });
 elements.compactFoldersBtn.addEventListener('click', toggleCompactFolders);
+elements.fileTree.addEventListener('keydown', navigateFileTree);
+elements.fileTree.addEventListener('focusin', event => {
+  if (!event.target.matches('.tree-label')) return;
+  const previous = elements.fileTree.querySelector('.tree-label[tabindex="0"]');
+  if (previous) previous.tabIndex = -1;
+  event.target.tabIndex = 0;
+});
+elements.treeActions.addEventListener('keydown', event => {
+  if (event.key === 'Escape') event.stopPropagation();
+  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  event.preventDefault();
+  const buttons = [...elements.treeActions.querySelectorAll('button:not([hidden])')];
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  buttons[(buttons.indexOf(event.target) + step + buttons.length) % buttons.length].focus();
+});
 elements.collapseTreeBtn.addEventListener('click', collapseFileTree);
-elements.copyFilePathBtn.addEventListener('click', copyCurrentFilePath);
+elements.copyFilePathBtn.addEventListener('click', event => copyCurrentFilePath(event.shiftKey));
+elements.copyFileLocationBtn.addEventListener('click', () => copyCurrentFilePath(true));
 elements.clearSearchBtn.addEventListener('click', clearSearchResults);
+elements.searchFilterBtn.addEventListener('click', () => setSearchOptionsOpen(elements.searchOptions.hidden));
+elements.searchOptions.addEventListener('input', () => resetProjectSearch(false));
+elements.searchPath.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void searchProject();
+});
+elements.resetSearchFiltersBtn.addEventListener('click', () => {
+  resetSearchFilters();
+  resetProjectSearch(false);
+  elements.searchInput.focus();
+});
 elements.searchInput.addEventListener('input', () => {
   if (state.lastSearchKeyword && elements.searchInput.value.trim() !== state.lastSearchKeyword) {
     resetProjectSearch(false);
@@ -5012,16 +5532,6 @@ elements.searchInput.addEventListener('input', () => {
 });
 elements.decompileFilterInput.addEventListener('input', renderDecompileDialog);
 elements.decompileSelectedOnly.addEventListener('change', renderDecompileDialog);
-elements.diffExpandAllBtn.addEventListener('click', () => {
-  elements.diffContent.querySelectorAll('details.diff-item').forEach((item) => {
-    item.open = true;
-  });
-});
-elements.diffCollapseAllBtn.addEventListener('click', () => {
-  elements.diffContent.querySelectorAll('details.diff-item').forEach((item) => {
-    item.open = false;
-  });
-});
 elements.settingsTabs.addEventListener('click', (event) => {
   const tabButton = event.target.closest('[data-settings-tab]');
   if (tabButton) {
@@ -5037,8 +5547,14 @@ elements.projectHistoryTabs.addEventListener('click', (event) => {
 elements.languageServerEnabledInput.addEventListener('change', updateSettingsTabDots);
 elements.aiEnabledInput.addEventListener('change', updateSettingsTabDots);
 elements.logResizeHandle.addEventListener('pointerdown', beginLogResize);
-elements.copyLogBtn.addEventListener('click', copyLogOutput);
-elements.clearLogBtn.addEventListener('click', clearLogOutput);
+elements.clearLogBtn.addEventListener('click', () => liveLog.clear());
+elements.projectHistoryContent.addEventListener('click', event => {
+  const button = event.target.closest('[data-log-index]');
+  if (button) openTaskLog(state.currentProjectHistory?.operations?.[Number(button.dataset.logIndex)]);
+});
+elements.taskLogDialog.addEventListener('keydown', event => {
+  if (event.key === 'Escape') event.stopPropagation();
+});
 elements.toggleLogBtn.addEventListener('click', () => setLogPanelCollapsed(!state.logPanelCollapsed, true));
 document.querySelectorAll('[data-close-modal]').forEach((button) => {
   button.addEventListener('click', () => closeModalById(button.dataset.closeModal));
@@ -5060,7 +5576,8 @@ elements.unicodePreviewPrevBtn.addEventListener('click', () => navigateUnicodePr
 elements.unicodePreviewNextBtn.addEventListener('click', () => navigateUnicodePreviewMatch(UNICODE_PREVIEW_STEP_NEXT));
 elements.unicodePreviewApplyBtn.addEventListener('click', applyUnicodeDecodeToEditor);
 elements.saveBtn.addEventListener('click', saveCurrentFile);
-elements.draftTabsBtn.addEventListener('click', pickDraftTab);
+elements.openTabsBtn.addEventListener('click', () => pickOpenTab());
+elements.draftTabsBtn.addEventListener('click', () => pickOpenTab(true));
 elements.closeOtherSavedTabsBtn.addEventListener('click', closeOtherSavedTabs);
 elements.draftTabsBtn.closest('details').addEventListener('toggle', updateTabMenuActions);
 elements.quickFixBtn.addEventListener('click', showQuickFix);
@@ -5072,6 +5589,30 @@ elements.analyzeBtn.addEventListener('click', analyzeProject);
 elements.diffBtn.addEventListener('click', () => openDiffDialog());
 elements.compileBtn.addEventListener('click', compileProject);
 elements.patchDirectoryBtn.addEventListener('click', importPatchDirectory);
+elements.patchDirectoryQuery.addEventListener('input', filterPatchDirectory);
+elements.patchProblemsOnly.addEventListener('change', filterPatchDirectory);
+elements.resetPatchFiltersBtn.addEventListener('click', () => {
+  elements.patchDirectoryQuery.value = '';
+  elements.patchProblemsOnly.checked = false;
+  filterPatchDirectory();
+  elements.patchDirectoryQuery.focus();
+});
+elements.compileProblemQuery.addEventListener('input', () => filterCompileProblems());
+elements.compileProblemQuery.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  elements.compileDiagnosticList.querySelector('button:not([hidden])')?.click();
+});
+elements.hideStaleProblems.addEventListener('change', () => filterCompileProblems());
+elements.resetCompileFiltersBtn.addEventListener('click', () => {
+  elements.compileProblemQuery.value = '';
+  elements.hideStaleProblems.checked = false;
+  filterCompileProblems();
+  elements.compileProblemQuery.focus();
+});
+elements.prevCompileProblemBtn.addEventListener('click', () => stepCompileProblem(true));
+elements.nextCompileProblemBtn.addEventListener('click', () => stepCompileProblem(false));
+elements.copyCompileProblemsBtn.addEventListener('click', copyCompileProblems);
 elements.replaceNestedArchiveBtn.addEventListener('click', () => void replaceNestedArchive());
 elements.exportBtn.addEventListener('click', exportProject);
 elements.revealExportFileBtn.addEventListener('click', () => handleExportResult(false));
@@ -5296,6 +5837,7 @@ elements.searchBtn.addEventListener('click', searchProject);
 elements.cancelTaskBtn.addEventListener('click', cancelCurrentTask);
 elements.retryCompileBtn.addEventListener('click', compileProject);
 elements.dismissTaskBtn.addEventListener('click', dismissTaskFailure);
+elements.lastTaskLogBtn.addEventListener('click', () => openTaskLog(state.lastTaskLog));
 elements.browseJdkBtn.addEventListener('click', pickJdkHomeDirectory);
 elements.browseJdtLsBtn.addEventListener('click', pickJdtLsHomeDirectory);
 elements.browseJdtLsJavaBtn.addEventListener('click', pickJdtLsJavaHomeDirectory);
@@ -5350,6 +5892,13 @@ elements.searchResults.addEventListener('keydown', (event) => {
   (rows[next] || elements.searchInput).focus();
 });
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'F4' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+      && !elements.searchInput.disabled && !workspaceOverlayOpen() && elements.searchResults.querySelector('.search-result')) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    stepSearchResult(event.shiftKey);
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.code === 'KeyF'
       && state.currentProject && !elements.searchInput.disabled && !workspaceOverlayOpen()) {
     event.preventDefault();
@@ -5407,6 +5956,7 @@ async function initializeApplication() {
     },
     onLoggedOut: () => {
       closeAllWorkbenchOverlays();
+      liveLog.clear();
       applyUserRoleUi(null);
       state.projectListRequestId++;
       state.pinnedProjectIds.clear();
@@ -5451,8 +6001,9 @@ elements.editor.addEventListener('input', () => {
     state.staleCompilePaths.add(tab.path);
     elements.editor.setCompileMarkers(tab.model, []);
     for (const button of elements.compileDiagnosticList.children) {
-      if (button.dataset.problemPath === tab.path) button.textContent += '（上次编译）';
+      if (button.dataset.problemPath === tab.path) button.textContent += LABEL_STALE_PROBLEM;
     }
+    filterCompileProblems(false);
   }
   updateDirtyIndicator();
 });

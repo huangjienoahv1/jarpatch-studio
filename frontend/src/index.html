@@ -531,7 +531,7 @@
               <div class="help-map-tree">文件浏览器<br><span>sources / extracted</span></div>
               <div class="help-map-editor">多标签代码编辑器<br><span>面包屑 · 中文预览 · AI</span></div>
               <div class="help-map-analysis">分析与风险<br><span>默认收起</span></div>
-              <div class="help-map-logs">执行日志（可拖拽高度 · 复制 · 清空 · 收起）</div>
+              <div class="help-map-logs">执行日志（筛选 · 暂停跟随 · 复制 · 清空 · 收起）</div>
               <div class="help-map-status">底部 IDE 状态栏：Java 智能状态 · 行列号 · 语言 · 文件编码 · 当前账号</div>
             </div>
           </figure>
@@ -557,6 +557,26 @@
                   <td>保存当前打开的源码或资源文件到工作区</td>
                 </tr>
                 <tr>
+                  <td><kbd>Ctrl+Alt+C</kbd> / <kbd>⌘⌥C</kbd></td>
+                  <td>编辑器</td>
+                  <td>复制项目相对路径、行号和列号，粘贴到「快速打开」即可返回。中文预览只附带行号。</td>
+                </tr>
+                <tr>
+                  <td><kbd>↑</kbd> / <kbd>↓</kbd> / <kbd>←</kbd> / <kbd>→</kbd></td>
+                  <td>文件树</td>
+                  <td>上下移动，向右展开或进入子项，向左折叠或返回上级。回车打开，Home / End 跳到首尾。</td>
+                </tr>
+                <tr>
+                  <td><kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd></td>
+                  <td>主工作台编辑器</td>
+                  <td>列出已打开的文件。直接回车切回上一个文件，也可以输入文件名或路径筛选。</td>
+                </tr>
+                <tr>
+                  <td><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd></td>
+                  <td>有多个标签时</td>
+                  <td>按标签栏顺序切换到下一个或上一个文件，到达首尾后循环。</td>
+                </tr>
+                <tr>
                   <td><kbd>Alt+\</kbd></td>
                   <td>主工作台编辑器</td>
                   <td>显式触发一次 AI 行内补全（返回后按 <kbd>Tab</kbd> 接受）</td>
@@ -565,6 +585,16 @@
                   <td><kbd>Ctrl+Shift+F</kbd> / <kbd>⌘⇧F</kbd></td>
                   <td>主工作台</td>
                   <td>聚焦项目搜索框。编辑器或中文预览中选中的简短单行文字会自动填入。按 Enter 搜索，按 ↓ 进入结果，用 ↑ / ↓ 浏览，按 Enter 跳到命中行或展开、折叠文件。</td>
+                </tr>
+                <tr>
+                  <td><kbd>F4</kbd> / <kbd>Shift+F4</kbd></td>
+                  <td>已有项目搜索结果时</td>
+                  <td>依次打开下一条或上一条命中，自动展开对应文件，到达首尾后循环。</td>
+                </tr>
+                <tr>
+                  <td><kbd>F8</kbd> / <kbd>Shift+F8</kbd></td>
+                  <td>编译失败后</td>
+                  <td>跳到列表中的下一条或上一条编译问题，跳过被筛选隐藏的条目。</td>
                 </tr>
                 <tr>
                   <td><kbd>Ctrl+F</kbd> / <kbd>Ctrl+H</kbd></td>
@@ -641,21 +671,31 @@
           <p class="help-note">多模块 Spring Boot 包的业务代码通常位于 <code>BOOT-INF/lib/*.jar</code>（War 包在 <code>WEB-INF/lib/*.jar</code>）。只改主包配置时可缩小反编译勾选范围以加快导入；若找不到某业务模块源码，检查导入时是否勾选了对应嵌套 Jar。</p>
         </section>
 
-        <section data-help-section="help-editor" data-help-keywords="文件树 编辑器 monaco 标签 tabs 面包屑 复制路径 合并包路径 compact folders 折叠 搜索 编码 utf-8 gbk 中文预览 unicode 保存 快速修复 整理import ai 补全 助手">
+        <section data-help-section="help-editor" data-help-keywords="文件树 编辑器 monaco 标签 tabs 图钉 切换文件 Ctrl+E 面包屑 复制路径 合并包路径 compact folders 折叠 搜索 编码 utf-8 gbk 中文预览 unicode 保存 快速修复 整理import ai 补全 助手">
           <h3 id="help-editor" tabindex="-1">文件浏览、编辑与预览</h3>
           <dl>
             <dt>文件树（sources 与 extracted）</dt>
             <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>。在 <code>extracted</code> 展开子包可打开其中的 XML。未签名子包的 XML 保存后可直接导出主包，已签名子包的 XML 仅可查看。点击工具栏「替换子包」并选择本地 JAR，程序会定位唯一同名的子包供确认。遇到文件名不同或多个同名子包时，可从文件树点击目标子包旁的「替换」。确认替换后再导出主包。</dd>
             <dt>文件树效率工具与搜索</dt>
-            <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果按文件分组并高亮关键词。点击文件路径可折叠该组。命中多个文件时，可用「全部折叠」浏览文件清单，或用「全部展开」查看命中行。点击行号或预览可打开对应位置。点 <code>×</code> 可清空搜索返回完整文件树。</dd>
+            <dd>右键点击目录或文件，或在节点上按 <kbd>Shift+F10</kbd>，可以复制名称、复制相对路径或在此目录快速打开。选中节点后按 <kbd>Ctrl+C</kbd>（macOS 为 <kbd>⌘C</kbd>）也可复制相对路径。对目录或可搜索的文件选择「按路径筛选项目搜索」会填入路径，输入关键词后按回车搜索。</dd>
+            <dd>点击编辑器上方的任意目录，可在该目录及子目录内快速打开文件。右键点击子包可查找包内 XML。点击「切换到整个项目」会保留当前关键词和行号。</dd>
+            <dd>文件浏览器右上角可切换「包路径合并」或折叠所有目录。搜索框按字面匹配已保存的文件名和内容，默认区分大小写。搜索框右侧的「搜索选项」按钮可切换到「仅文件名」或「仅内容」，也可取消勾选「区分大小写」。</dd>
+            <dd>路径框可输入目录、归档名或扩展名片段，例如 <code>mapper/</code>、<code>order.jar/</code>、<code>.xml</code>。路径不区分大小写。设置后按回车搜索，最多显示 200 条。收起选项后，按钮上的圆点表示筛选仍生效。「重置选项」保留关键词，点 <code>×</code> 可清空搜索和选项。</dd>
+            <dt>逐条查看项目搜索结果</dt>
+            <dd>结果按文件分组，点击路径可折叠或展开。选择「文件名」可打开文件，选择正文可定位到该行首次命中的原文列。用结果栏的上下箭头或 <kbd>F4</kbd> / <kbd>Shift+F4</kbd> 逐条跳转，包括折叠组内的命中。按 <kbd>Alt+←</kbd> 可回到之前的位置。</dd>
             <dt>从日志跳到源码</dt>
             <dd>按 <kbd>Ctrl+P</kbd>（macOS 为 <kbd>⌘P</kbd>），输入 <code>OrderService.java:87</code> 或 <code>OrderService.java:87:12</code>，选择目标文件后回车。只输入 <code>:87</code> 可跳到当前文件的第 87 行。也可粘贴一行带源码行号的 Java 异常堆栈；如果同一源码存在于多个包，按列表中的归属路径选择。按 <kbd>Alt+←</kbd> 回到跳转前的位置。</dd>
             <dt>多文件标签栏与路径复制</dt>
-            <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点；点击「全部保存并编译」可一起保存。编译失败时点击「编译问题」中的条目可定位到源码行。重名标签会显示归属包和必要的目录。焦点在标签上时，用左右方向键切换文件，Home / End 跳到首尾。需要找回手动关闭的文件时，在「查看 → 最近关闭的标签」按文件名或路径筛选，或按 Ctrl+Shift+T（macOS 为 ⌘⇧T）直接打开上一个。重新打开会读取磁盘内容并恢复上次的阅读位置。点击路径旁的定位按钮可在文件树中选中当前文件，旁边的复制按钮可复制相对路径。</dd>
+            <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点，点击「全部保存并编译」可一起保存。重名标签会显示归属包和必要的目录。点击路径旁的定位按钮会选中文件树中的当前文件，并保留搜索结果。「查看 → 文件树跟随当前文件」开启后，切换文件会自动展开对应目录。</dd>
+            <dd>点击复制按钮可复制相对路径。按住 <kbd>Shift</kbd> 点击，或选择「查看 → 复制当前位置」，可带上行列号。中文预览中字符宽度与原文不同，仅复制路径和行号。</dd>
+            <dt>切换已打开的文件</dt>
+            <dd>点击标签栏右侧「已打开」，或按 <kbd>Ctrl+E</kbd>（macOS 为 <kbd>⌘E</kbd>）。最近看过的其他文件排在前面，直接回车可切回上一个文件。按路径、文件名或「已固定」「未保存」筛选，用方向键选择后回车。</dd>
+            <dd>按 <kbd>Ctrl+Tab</kbd> 或 <kbd>Ctrl+Shift+Tab</kbd> 可按标签顺序循环切换。焦点在标签上时，用左右方向键切换，Home / End 跳到首尾。</dd>
             <dt>返回上次编辑位置</dt>
             <dd>查阅其他源码后，在「查看」中选择「返回上次编辑位置」，或按 <kbd>Ctrl+Shift+Backspace</kbd>（macOS 为 <kbd>⌘⇧⌫</kbd>）。即使标签已关闭，也会重新打开文件并定位到上次编辑时的行列。按 <kbd>Alt+←</kbd> 可回到跳转前的阅读位置。切换项目会清除这条记录。</dd>
-            <dt>整理打开的文件</dt>
-            <dd>在「查看」中选择「未保存的文件」，按文件名或路径筛选草稿，回车返回编辑。「关闭其他已保存标签」会显示可关闭的数量，并保留当前文件和所有草稿。关闭的文件可以从「最近关闭的标签」找回。</dd>
+            <dt>固定和整理标签</dt>
+            <dd>点击文件名旁的图钉，将标签固定到左侧，再点一次取消固定。重新打开同一项目时会恢复固定状态。「查看 → 关闭其他已保存标签」保留当前文件、固定标签和草稿。「查看 → 未保存的文件」可以单独查找草稿。</dd>
+            <dd>新开文件后超过 12 个标签时，优先自动关闭最久没看的普通已保存标签。固定标签和草稿会保留。可从「查看 → 最近关闭的标签」找回，或按 <kbd>Ctrl+Shift+T</kbd>（macOS 为 <kbd>⌘⇧T</kbd>）重新打开最近关闭的文件，恢复上次阅读位置。</dd>
             <dt>关闭文件</dt>
             <dd>按 <kbd>Ctrl+W</kbd>（macOS 为 <kbd>⌘W</kbd>）关闭当前标签，或用鼠标中键点击要关闭的标签。有草稿时，可选择「保存并关闭」「放弃修改」或「取消」。保存冲突、写入失败或保存期间又有输入时，标签会保留，方便继续编辑。</dd>
             <dt>换行和字号</dt>
@@ -678,12 +718,14 @@
           </ul>
         </section>
 
-        <section data-help-section="help-compile" data-help-keywords="编译 javac release jdk 注解处理器 lombok staging 回滚 嵌套jar">
+        <section data-help-section="help-compile" data-help-keywords="编译 javac release jdk 注解处理器 lombok staging 回滚 嵌套jar 报错 F8">
           <h3 id="help-compile" tabindex="-1">编译</h3>
           <ol>
             <li>只有 JAR 或 WAR 时，打开包即可在「反编译源码」里编辑。保存后点击顶部「编译」，程序自动使用原包的类和依赖，按对应原始 <code>.class</code> 的目标版本编译。</li>
             <li>为避免 Windows 命令行超长（<code>CreateProcess error=206</code>），编译器固定采用 <code>javac @参数文件</code> 调用，并显式传入 <code>-proc:none</code>（不自动运行原包依赖中的注解处理器）。</li>
             <li>主包和嵌套 JAR 中同版本且类名唯一的修改可联合编译。<strong>全部目标通过后</strong>才按原归属写回，写回失败时恢复备份。</li>
+            <li>编译失败后，在「编译问题」输入归档名、文件路径或错误关键词，按回车跳到第一条结果。用 <kbd>F8</kbd> / <kbd>Shift+F8</kbd> 前后切换。「复制列表」只复制筛选结果。</li>
+            <li>勾选「隐藏已编辑文件」可跳过本轮编译后改过的文件。取消勾选可查看标有「上次编译」的旧问题。修复后请重新编译确认。</li>
           </ol>
           <p class="help-note">系统不会自动改写你的业务源码。若反编译代码因混淆、泛型擦除或依赖 Lombok/MapStruct 等注解生成逻辑而报错，请先看底部「执行日志」的首条编译错误，再手动修正或改用原项目源码构建。</p>
         </section>
@@ -692,25 +734,28 @@
           <h3 id="help-patch-directory" tabindex="-1">导入补丁目录</h3>
           <ol>
             <li>手头已有外部补丁文件时，可点击「导入补丁目录」。程序按原包中的类名和已有包名自动识别归属。</li>
-            <li>核对每个文件对应的包内位置。UTF-8 的 <code>.java</code> 会使用原类版本编译，<code>.class</code> 需要与原类字节码版本一致。</li>
-            <li>确认「应用补丁」，再点击「导出」生成新包。要查看补丁的反编译源码，可打开已导出的新包。</li>
+            <li>按文件名、类名、目标路径或问题描述筛选，核对每个文件对应的包内位置。UTF-8 的 <code>.java</code> 会使用原类版本编译，<code>.class</code> 需要与原类字节码版本一致。</li>
+            <li>勾选「仅看问题」可集中排查无法应用的文件。「复制全部问题」会包含筛选隐藏的问题。在原目录修正后，点击「重新检查目录」即可刷新整批预览。</li>
+            <li>核对「应用全部」按钮上的总数，确认后整批应用。筛选只影响预览。点击「导出」生成新包，重新打开新包即可查看反编译源码。</li>
           </ol>
           <p class="help-note">Lombok 源码可直接导入，程序会读取源码目录及上级的 <code>lombok.config</code>。复制源码时请一并保留配置的相对位置。依赖其他注解处理器时，可用原项目编译后导入 <code>.class</code>。</p>
           <p class="help-note">预览列出实际新增或替换的 class。补丁有额外的目标归属要求时，可通过 <code>patch-targets.properties</code> 指定。</p>
           <p class="help-note">包说明可使用 <code>package-info.java</code> 或 <code>package-info.class</code>。缺少编译依赖时，可将独立 JAR 放入补丁目录的 <code>compile-libs/</code>，这些依赖不会写入导出包。</p>
           <p class="help-note">存在找不到目标、类名冲突、同一类已有编辑或目标是带签名的嵌套 JAR 时，先处理预览中列出的阻塞项。</p>
         </section>
-        <section data-help-section="help-diff-export" data-help-keywords="差异 diff 导出 签名策略 校验 原子发布 导出路径">
+        <section data-help-section="help-diff-export" data-help-keywords="差异 diff 对比草稿 待编译 复制清单 上一处 下一处 导出 签名策略 校验 原子发布 导出路径">
           <h3 id="help-diff-export" tabindex="-1">差异确认与导出</h3>
-          <p><strong>查看差异</strong>：点击顶部「差异」对比当前工作区与导入时的固定基线，按「源码」「资源」「class」三类汇总，支持「全部展开 / 全部折叠」及彩色状态标签。修改过 Java 文件时，请先完成编译并确认最新产物已出现在 class 清单中。</p>
+          <p>点击顶部「差异」核对已保存的改动、未保存草稿和编译产物。读取过程中可关闭窗口，失败时可点击「重新读取」。文件名下方显示处理状态和所属归档。修改过 Java 文件时，请先完成编译并确认最新产物已出现在 class 清单中。</p>
           <ol>
-            <li>在「逐文件补丁状态」里输入文件或归档路径，或勾选「仅看待处理」查看未保存、待编译和编译版本待确认的文件。点击文件路径可回到编辑器；从导出确认页打开文件会退出本次导出。</li>
+            <li>按源码、资源与子包、未保存草稿或已提交 class 筛选，也可以输入文件、归档或产物路径。「仅看待处理」集中显示草稿、待编译和编译版本待确认的文件。「复制清单」只复制当前显示的条目，不含文件正文。</li>
+            <li>点击「展开对比」查看导入基线与已保存版本。同一文件还有草稿时，「对比已保存」核对已经写入的部分，「对比草稿」只读比较当前磁盘版本和未保存内容。关闭草稿对比不会保存或放弃修改。</li>
+            <li>用「上一文件」「下一文件」循环查看筛选范围内的已保存差异，用「上一处」「下一处」切换文件内的差异块。点击文件路径可返回编辑器。可用时，「从此处编辑」会定位到右侧光标所在行列。从导出确认页返回编辑会结束本次导出。</li>
             <li>点击顶部「导出」，先在「导出前差异确认」中核对变更，确认无误后点击「继续导出」。导出成功后可在任务状态栏点击「定位导出文件」，或点击「复制路径」取得完整输出路径。</li>
             <li>如原包存在签名，在内置确认弹窗中选择签名处理策略。</li>
             <li>选择新包输出路径（保持原包的 <code>.jar</code> 或 <code>.war</code> 扩展名；禁止覆盖原包，也不可导出到工作区内部非 <code>exports</code> 目录）。</li>
             <li>导出过程先写入同目录临时文件，通过结构校验后才原子发布；完成后可在「更多 → 项目历史与校验」查看校验明细。</li>
           </ol>
-          <p class="help-note help-warning"><strong>签名包门禁</strong>：已修改的签名包默认阻止保留失效签名，只有明确选择「移除失效签名」后才会导出未签名包；若生产环境要求签名，请按组织流程重新签名。</p>
+          <p class="help-note help-warning">筛选不会缩小导出范围，程序仍校验并导出整包。已修改的签名包默认阻止保留失效签名，只有明确选择「移除失效签名」后才会导出未签名包。若生产环境要求签名，请按组织流程重新签名。</p>
         </section>
 
         <section data-help-section="help-runtime-connect" data-help-keywords="运行时工作台 ssh 服务器 windows linux 保存主机 openssh docker kubernetes k8s pod 已有 arthas 离线包 连接 释放">
@@ -784,7 +829,7 @@
             <dt>项目设置（当前项目）</dt>
             <dd>仅对当前项目生效。可查看只读的「目标 Java 版本」，自定义默认导出目录、可编辑单文件上限（1～100 MB）、无 BOM 文本默认编码、推荐嵌套 Jar 与界面偏好 JSON。</dd>
             <dt>项目历史与校验（当前项目）</dt>
-            <dd>通过三个标签页分别查看「操作时间线」（带操作人与统一操作 ID）、「结构分析历史」与「导出校验历史」，方便回溯每次导入、编译与导出结果。</dd>
+            <dd>在「操作时间线」中查看操作人、操作 ID 和状态。默认合并同一任务的进度记录，取消勾选可展开原始时间线。勾选「仅看失败」只显示状态为失败的操作。点击「查看日志」读取该任务的历史消息，按 Esc 返回原来的时间线位置。另两个标签页分别显示结构分析和导出校验历史。</dd>
             <dt>清理当前工作区 <span class="help-tag help-tag-admin">仅管理员</span></dt>
             <dd>先预览工作区路径、文件数和占用空间，确认无误后删除磁盘工作区，但保留项目历史记录。存在运行中任务或预览后文件内容有变动时会拒绝清理。</dd>
             <dt>扫描孤立工作区 <span class="help-tag help-tag-admin">仅管理员</span></dt>
@@ -793,11 +838,16 @@
           <p class="help-note help-warning"><strong>清理前请核对成果</strong>：清理工作区会删除目录内的解压文件、源码与配置修改、编译产物以及保存在该工作区 <code>exports</code> 目录下的导出包，需要保留的包请先复制到工作区以外。</p>
         </section>
 
-        <section data-help-section="help-troubleshoot" data-help-keywords="任务状态 取消任务 执行日志 排错向导 导出诊断 脱敏 启动失败 diagnostics">
+        <section data-help-section="help-troubleshoot" data-help-keywords="任务状态 取消任务 执行日志 历史日志 仅看报错 堆栈 暂停跟随 排错向导 导出诊断 脱敏 启动失败 diagnostics">
           <h3 id="help-troubleshoot" tabindex="-1">任务日志与排错诊断</h3>
           <dl>
             <dt>任务状态与底部执行日志</dt>
-            <dd>导入、分析、编译和导出会先创建持久化任务并建立实时日志连接；耗时较长时可随时点击任务状态栏的「取消任务」。底部「执行日志」支持拖拽上边缘调整高度，并提供「复制」「清空」「收起」按钮。出现失败时请先记录失败阶段与首条具体报错。</dd>
+            <dd>任务执行期间，可在状态栏取消任务。任务结束后点状态栏的「查看日志」，可直接查看本次任务并复制操作 ID。拖动底部日志上边缘可调节高度。向上滚动或点「暂停跟随」后，新消息继续接收，按钮显示新增的匹配条数。点「回到最新」恢复自动滚动。</dd>
+            <dt>筛选和复制日志</dt>
+            <dd>在执行日志或历史任务日志中按 <kbd>Ctrl+F</kbd>（macOS 为 <kbd>⌘F</kbd>），输入关键词筛选整条消息。「仅看报错」根据失败标记和常见中英文错误词筛选，可能有漏选或误选。需要核对完整过程时，请取消勾选并清除关键词。</dd>
+            <dd>勾选「含上下文」会额外显示每条命中前后的各一条消息，重叠部分只显示一次。「复制结果」会包含这些上下文，保留多行内容。复制内容可能含本机路径或源码，分享前请检查。「清空」会清除底部面板里的全部记录和筛选，历史任务日志仍可从「更多 → 项目历史与校验」查看。</dd>
+            <dt>从日志定位源码</dt>
+            <dd>任务结束后，在对应项目点击日志中带下划线的 <code>Demo.java:42</code> 或 Java 堆栈中的文件坐标，在「快速打开」中核对文件路径后回车。历史日志指向当前工作区，文件修改后行号可能已有变化。</dd>
             <dt>错误排查向导（更多 → 错误排查向导）</dt>
             <dd>汇总 JDK、CFR 反编译、编译、签名、路径与端口等常见异常的检查与处理步骤。例如遇到「找不到匹配的 JDK」，对照项目目标版本后在「开发能力」重新指定含 <code>bin/javac</code> 的 JDK 根目录并保存校验。</dd>
             <dt>导出脱敏诊断（更多 → 导出脱敏诊断）</dt>
@@ -820,36 +870,51 @@
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </header>
-      <div class="diff-content">
+      <div class="diff-content patch-directory-content">
         <p id="patchDirectoryStatus" class="modal-summary" role="status" tabindex="-1"></p>
+        <div id="patchDirectoryFilters" class="issue-filters" hidden>
+          <input id="patchDirectoryQuery" class="modal-filter-input" type="search" placeholder="筛选文件、类名、目标路径或问题" aria-label="筛选补丁匹配清单" aria-controls="patchDirectoryEntries">
+          <label><input id="patchProblemsOnly" type="checkbox"> 仅看问题</label>
+          <span id="patchDirectoryCount" role="status"></span>
+          <button id="resetPatchFiltersBtn" class="issue-reset" type="button" hidden>清除筛选</button>
+          <button id="copyPatchProblemsBtn" class="tool-btn" type="button">复制全部问题</button>
+          <span id="patchCopyStatus" role="status"></span>
+        </div>
         <ul id="patchDirectoryEntries" class="patch-directory-entries" aria-label="补丁匹配清单"></ul>
       </div>
       <form class="modal-footer" method="dialog">
         <button class="tool-btn" type="button" data-help-target="help-patch-directory" aria-haspopup="dialog" aria-controls="helpDialog">补丁匹配说明</button>
+        <button id="rescanPatchDirectoryBtn" class="tool-btn" type="button" disabled>重新检查目录</button>
         <button class="tool-btn" type="submit" value="cancel" autofocus>关闭</button>
         <button id="applyPatchDirectoryBtn" class="primary-action modal-primary" type="submit" value="apply" disabled>应用补丁</button>
       </form>
     </section>
   </dialog>
-  <template id="patchStatusTemplate">
-    <section class="diff-artifacts patch-status">
-      <strong>逐文件补丁状态</strong>
-      <div class="patch-status-filters">
-        <input type="search" class="modal-filter-input" placeholder="筛选文件或归档路径" aria-label="按文件或归档路径筛选补丁状态">
-        <label><input type="checkbox"> 仅看待处理</label>
-        <span role="status"></span>
+  <template id="diffFileTemplate">
+    <article class="diff-item">
+      <div class="diff-file-row">
+        <div class="diff-file-info">
+          <div class="diff-path"><span class="diff-status-badge"></span></div>
+          <div class="diff-file-state"></div>
+        </div>
+        <div class="diff-file-actions">
+          <button type="button" class="tool-btn preview-draft" hidden>对比草稿</button>
+          <button type="button" class="tool-btn preview-saved" aria-expanded="false" hidden>展开对比</button>
+        </div>
       </div>
-      <div class="patch-status-rows"></div>
-    </section>
+      <div class="saved-diff" hidden></div>
+    </article>
   </template>
   <dialog id="diffDialog" class="modal-backdrop diff-dialog" aria-labelledby="diffDialogTitle">
     <section class="modal-panel diff-panel">
       <header class="modal-header">
         <div>
           <h2 id="diffDialogTitle">导出前差异确认</h2>
-          <p id="diffDialogSummary">比较导入基线、当前文件和已编译 class</p>
+          <p id="diffDialogSummary" role="status">比较导入基线、当前文件和已编译 class</p>
         </div>
         <div class="modal-header-actions">
+          <button id="diffPrevFileBtn" class="tool-btn" type="button" title="展开上一个有已保存差异的文件">上一文件</button>
+          <button id="diffNextFileBtn" class="tool-btn" type="button" title="展开下一个有已保存差异的文件">下一文件</button>
           <button id="diffExpandAllBtn" class="tool-btn" type="button">全部展开</button>
           <button id="diffCollapseAllBtn" class="tool-btn" type="button">全部折叠</button>
           <button class="modal-close-icon" type="button" data-close-dialog="diffDialog" aria-label="关闭差异确认">
@@ -857,9 +922,25 @@
           </button>
         </div>
       </header>
+      <div id="diffFilters" class="patch-status-filters">
+        <select id="diffScope" class="modal-filter-input" aria-label="变更范围">
+          <option value="all">全部变更</option>
+          <option value="source">源码</option>
+          <option value="resource">资源与子包</option>
+          <option value="draft">未保存草稿</option>
+          <option value="class">已提交 class</option>
+        </select>
+        <input id="diffQuery" type="search" class="modal-filter-input" placeholder="筛选文件、归档或产物路径" aria-label="筛选文件、归档或产物路径" autocomplete="off">
+        <label><input id="diffPendingOnly" type="checkbox"> 仅看待处理</label>
+        <button id="resetDiffFiltersBtn" class="tool-btn" type="button">重置</button>
+        <span id="diffCount" role="status"></span>
+        <button id="copyDiffListBtn" class="tool-btn" type="button" title="复制筛选后的文件路径、状态、归档与 class 路径，不含正文">复制清单</button>
+      </div>
       <div id="diffContent" class="diff-content"></div>
       <form class="modal-footer" method="dialog">
         <button class="tool-btn" type="button" data-help-target="help-diff-export" aria-haspopup="dialog" aria-controls="helpDialog">差异与导出说明</button>
+        <span id="diffFeedback" role="status"></span>
+        <span id="diffExportHint" hidden>筛选仅影响预览，仍将导出整包</span>
         <button class="tool-btn" type="submit" value="close">关闭</button>
         <button id="continueExportBtn" class="primary-action modal-primary" type="submit" value="export" hidden>继续导出</button>
       </form>
@@ -887,6 +968,33 @@
       </footer>
     </section>
   </div>
+  <dialog id="taskLogDialog" class="modal-backdrop diff-dialog" aria-labelledby="taskLogTitle">
+    <section class="modal-panel task-log-panel">
+      <header class="modal-header">
+        <div>
+          <h2 id="taskLogTitle">任务日志</h2>
+          <p id="taskLogMeta"></p>
+        </div>
+        <button class="modal-close-icon" type="button" data-close-dialog="taskLogDialog" aria-label="关闭任务日志">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <div class="log-tools">
+        <input class="log-filter" type="search" aria-label="筛选任务日志" placeholder="筛选任务日志" autocomplete="off" autofocus>
+        <label title="按失败状态和常见中英文错误关键词筛选"><input class="log-errors" type="checkbox"> 仅看报错</label>
+        <label title="显示每条命中前后各一条消息，复制时一并带上" hidden><input class="log-context" type="checkbox"> 含上下文</label>
+        <span class="log-count" role="status"></span>
+        <button class="tool-btn log-copy" type="button" disabled>复制全部</button>
+      </div>
+      <div id="taskLogOutput" class="log-output" tabindex="0" aria-label="任务日志内容"></div>
+      <form class="modal-footer" method="dialog">
+        <span id="taskLogStatus" role="status"></span>
+        <button id="copyTaskIdBtn" class="tool-btn" type="button">复制操作 ID</button>
+        <button id="reloadTaskLogBtn" class="tool-btn" type="button">刷新</button>
+        <button class="tool-btn" type="submit">关闭</button>
+      </form>
+    </section>
+  </dialog>
   <div id="decompileDialog" class="modal-backdrop" aria-hidden="true">
     <section class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="decompileDialogTitle">
       <header class="modal-header">
@@ -1440,14 +1548,23 @@
               <div id="taskProgressFill" class="task-progress-fill"></div>
             </div>
             <button id="cancelTaskBtn" class="tool-btn task-action task-cancel" type="button" disabled hidden>取消任务</button>
+            <button id="lastTaskLogBtn" class="tool-btn task-action" type="button" aria-haspopup="dialog" aria-controls="taskLogDialog" hidden>查看日志</button>
             <button id="revealExportFileBtn" class="tool-btn task-action" type="button" hidden>定位导出文件</button>
             <button id="copyExportPathBtn" class="tool-btn task-action" type="button" hidden>复制路径</button>
             <button id="retryCompileBtn" class="tool-btn task-action" type="button" hidden>重新编译</button>
             <button id="dismissTaskBtn" class="tool-btn task-action" type="button" hidden>关闭提示</button>
           </div>
           <details id="compileDiagnostics" class="compile-diagnostics" hidden>
-            <summary>编译问题</summary>
-            <div id="compileDiagnosticList"></div>
+            <summary aria-live="polite">编译问题</summary>
+            <div class="issue-filters">
+              <input id="compileProblemQuery" class="modal-filter-input" type="search" placeholder="筛选归档、文件或报错内容，回车定位" aria-label="筛选编译问题，回车定位第一条" aria-controls="compileDiagnosticList">
+              <label><input id="hideStaleProblems" type="checkbox"> 隐藏已编辑文件</label>
+              <button id="resetCompileFiltersBtn" class="issue-reset" type="button" hidden>清除筛选</button>
+              <button id="prevCompileProblemBtn" class="tool-btn" type="button" title="上一条编译问题（Shift+F8）">上一条</button>
+              <button id="nextCompileProblemBtn" class="tool-btn" type="button" title="下一条编译问题（F8）">下一条</button>
+              <button id="copyCompileProblemsBtn" class="tool-btn" type="button" title="只复制当前筛选出的编译问题">复制列表</button>
+            </div>
+            <div id="compileDiagnosticList" class="compile-diagnostic-list"></div>
           </details>
         </section>
 
@@ -1468,21 +1585,41 @@
             <div class="search-bar">
               <div class="search-input-wrap">
                 <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                <input id="searchInput" type="search" aria-label="搜索项目文件名或内容" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" title="项目搜索（Ctrl+Shift+F / ⌘⇧F）" placeholder="搜索文件名或内容（Enter）">
+                <input id="searchInput" type="search" aria-label="搜索项目文件名或内容" aria-keyshortcuts="Control+Shift+F Meta+Shift+F" title="项目搜索（Ctrl+Shift+F / ⌘⇧F）" placeholder="搜索文件名或内容（Enter）" disabled>
                 <button id="clearSearchBtn" class="search-clear-btn" type="button" aria-label="清空搜索结果" title="清空搜索" hidden>
                   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
                 </button>
               </div>
+              <button id="searchFilterBtn" class="tool-btn" type="button" aria-controls="searchOptions" aria-expanded="false" aria-label="搜索选项" title="搜索选项" disabled>
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h4m4 0h10M3 18h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="18" r="2"/></svg>
+              </button>
               <button id="searchBtn" class="tool-btn" type="button" disabled>搜索</button>
+              <fieldset id="searchOptions" class="search-options" aria-label="项目搜索选项" hidden disabled>
+                <select id="searchMode" aria-label="搜索范围">
+                  <option value="ALL">文件名和内容</option>
+                  <option value="FILE_NAME">仅文件名</option>
+                  <option value="CONTENT">仅内容</option>
+                </select>
+                <label><input id="searchCaseSensitive" type="checkbox" checked> 区分大小写</label>
+                <input id="searchPath" type="search" aria-label="相对路径包含" title="按相对路径片段筛选，不区分大小写" placeholder="路径包含，如 mapper/ 或 .xml">
+                <button id="resetSearchFiltersBtn" type="button" class="tool-btn" disabled>重置选项</button>
+              </fieldset>
             </div>
             <div id="searchResults" class="search-results"></div>
-            <div id="fileTree" class="file-tree empty">暂无文件</div>
+            <div id="fileTree" class="file-tree empty" role="group" aria-label="项目文件，方向键浏览，回车打开，Shift+F10 查看操作">暂无文件</div>
           </aside>
 
           <div id="treeResizeHandle" class="tree-resize-handle" role="separator" aria-label="调整文件树宽度" aria-orientation="vertical"></div>
 
           <section class="editor-panel">
-            <div id="editorTabs" class="editor-tabs" role="tablist" aria-label="已打开文件标签" hidden></div>
+            <div id="editorTabStrip" class="editor-tab-strip" hidden>
+              <div id="editorTabs" class="editor-tabs" role="tablist" aria-label="已打开文件标签"></div>
+              <button id="openTabsBtn" class="open-tabs-btn" type="button" aria-haspopup="dialog" aria-controls="editorPicker"
+                      aria-keyshortcuts="Control+E Meta+E" title="按最近使用顺序切换已打开的文件（Ctrl+E / ⌘E）">
+                已打开 <span class="count-badge"></span>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
             <div class="editor-header">
               <div class="editor-file-summary">
                 <span id="activeFileDirtyDot" class="dirty-dot" hidden title="存在未保存修改"></span>
@@ -1494,7 +1631,7 @@
                 <button id="revealFileBtn" class="mini-icon-btn" type="button" disabled title="在文件树中定位当前文件" aria-label="在文件树中定位当前文件">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m6 6h4M12 18v4M2 12h4"/></svg>
                 </button>
-                <button id="copyFilePathBtn" class="mini-icon-btn" type="button" title="复制当前文件相对路径" aria-label="复制当前文件相对路径" hidden>
+                <button id="copyFilePathBtn" class="mini-icon-btn" type="button" title="复制相对路径，按住 Shift 点击可带上行列号" aria-label="复制当前文件相对路径，Shift 点击复制位置" hidden>
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
                 <div id="activeFileKind" class="file-kind">可编辑 Java 与文本资源</div>
@@ -1521,10 +1658,12 @@
                   <summary class="editor-btn">查看</summary>
                   <div class="editor-menu-body">
                     <label><input id="wrapCode" type="checkbox"> 自动换行（Alt+Z）</label>
+                    <label><input id="followEditorFile" type="checkbox"> 文件树跟随当前文件</label>
                     <label>代码字号 <select id="codeFontSize" aria-label="代码字号"></select></label>
+                <button id="copyFileLocationBtn" class="editor-btn" type="button" aria-keyshortcuts="Control+Alt+C Meta+Alt+C" title="复制可粘贴到快速打开的文件位置（Ctrl+Alt+C / ⌘⌥C）" disabled>复制当前位置</button>
                 <button id="lastEditBtn" class="editor-btn" type="button" disabled title="跳回本项目上次编辑的行列（Ctrl+Shift+Backspace / ⌘⇧⌫）" aria-keyshortcuts="Control+Shift+Backspace Meta+Shift+Backspace">返回上次编辑位置</button>
                 <button id="draftTabsBtn" class="editor-btn" type="button" disabled>未保存的文件<span></span>…</button>
-                <button id="closeOtherSavedTabsBtn" class="editor-btn" type="button" disabled title="保留当前标签和草稿，关闭的文件可从最近关闭列表找回">关闭其他已保存标签<span></span></button>
+                <button id="closeOtherSavedTabsBtn" class="editor-btn" type="button" disabled title="保留当前标签、固定标签和草稿，关闭的文件可从最近关闭列表找回">关闭其他已保存标签<span></span></button>
                 <button id="recentTabsBtn" class="editor-btn" type="button" disabled title="查看最近关闭的文件；Ctrl+Shift+T / ⌘⇧T 直接重新打开上一个">最近关闭的标签…</button>
                 <button id="fileBaselineBtn" class="editor-btn" type="button" disabled>文件改动</button>
                 <button id="unicodePreviewBtn" class="editor-btn" type="button" aria-pressed="false" disabled title="只读预览中文 Unicode 转义字符">
@@ -1606,13 +1745,20 @@
         <section id="logPanel" class="log-panel">
           <div class="log-header">
             <div class="section-header">执行日志</div>
+            <div class="log-tools">
+              <input class="log-filter" type="search" aria-label="筛选执行日志" placeholder="筛选日志" autocomplete="off">
+              <label title="按失败提示和常见中英文错误关键词筛选"><input class="log-errors" type="checkbox"> 仅看报错</label>
+              <label title="显示每条命中前后各一条消息，复制时一并带上" hidden><input class="log-context" type="checkbox"> 含上下文</label>
+              <span class="log-count" role="status"></span>
+            </div>
             <div class="log-actions">
-              <button id="copyLogBtn" class="mini-text-btn" type="button" title="复制全部执行日志">复制</button>
-              <button id="clearLogBtn" class="mini-text-btn" type="button" title="清空当前执行日志">清空</button>
+              <button id="followLogBtn" class="mini-text-btn" type="button" aria-pressed="true" title="暂停自动滚动，继续接收日志">暂停跟随</button>
+              <button id="copyLogBtn" class="mini-text-btn log-copy" type="button" disabled>复制全部</button>
+              <button id="clearLogBtn" class="mini-text-btn" type="button" title="清空面板全部记录和筛选，保留历史任务日志">清空</button>
               <button id="toggleLogBtn" class="mini-text-btn" type="button" aria-expanded="true" title="折叠或展开日志面板">收起</button>
             </div>
           </div>
-          <pre id="logOutput"></pre>
+          <div id="logOutput" class="log-output" tabindex="0" aria-label="执行日志内容"></div>
         </section>
       </main>
     </div>
@@ -1657,8 +1803,19 @@
       <button class="tool-btn" id="closeEditorCompare" value="close">关闭</button>
     </form>
   </dialog>
+  <dialog id="treeActions" aria-labelledby="treeActionName">
+    <strong id="treeActionName"></strong>
+    <button type="button" data-tree-action="browse">在此目录快速打开</button>
+    <button type="button" data-tree-action="search">按路径筛选项目搜索</button>
+    <button type="button" data-tree-action="path">复制相对路径</button>
+    <button type="button" data-tree-action="name">复制名称</button>
+  </dialog>
   <dialog id="editorPicker" class="editor-work-dialog" aria-labelledby="editorPickerTitle">
     <h3 id="editorPickerTitle"></h3>
+    <div id="pickerFolderBar" hidden>
+      <span id="pickerFolderPath"></span>
+      <button class="mini-text-btn" id="pickerAllFilesBtn" type="button">切换到整个项目</button>
+    </div>
     <input id="editorPickerQuery" aria-label="筛选文件或位置" placeholder="输入类名、文件名或路径" autocomplete="off">
     <select id="editorPickerList" size="12" aria-label="匹配的位置"></select>
     <p id="editorPickerStatus" role="status"></p>
@@ -1666,6 +1823,8 @@
   </dialog>
   <script src="editor-session.js"></script>
   <script src="editor-workspace.js"></script>
+  <script src="workbench-logs.js"></script>
+  <script src="diff-review.js"></script>
   <script src="renderer.js"></script>
   <script src="runtime-analysis-renderer.js"></script>
   <script src="runtime-integrations-renderer.js"></script>

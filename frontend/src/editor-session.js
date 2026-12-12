@@ -47,11 +47,15 @@ function writeEditorSession(discard = false) {
   const versions = new Map();
   for (const tab of state.openTabs) {
     // 尚未处理的冲突草稿继续保留到下次进入项目。
-    if (tabs.has(tab.path) && !tabIsDirty(tab)) continue;
+    const navigation = { pinned: tab.pinned, lastVisit: tab.lastVisit };
+    if (tabs.has(tab.path) && !tabIsDirty(tab)) {
+      tabs.set(tab.path, { ...tabs.get(tab.path), ...navigation });
+      continue;
+    }
     session.pending.delete(tab.path);
     const dirty = !discard && tabIsDirty(tab);
     const view = tab === activeTab() ? elements.editor.saveViewState() : tab.viewState;
-    tabs.set(tab.path, { path: tab.path, kind: tab.kind, encoding: tab.encoding, hash: tab.hash, view, dirty });
+    tabs.set(tab.path, { path: tab.path, kind: tab.kind, encoding: tab.encoding, hash: tab.hash, view, dirty, ...navigation });
     if (dirty) {
       const version = tab.model.getVersionId();
       const previous = session.versions.get(tab.path);
@@ -99,6 +103,10 @@ async function restoreEditorSession(project, id) {
       if (!await openFile(entry, entry.encoding)) continue;
       const tab = activeTab();
       if (id !== state.projectSessionId || tab?.path !== entry.path) return;
+      if (Number.isSafeInteger(entry.lastVisit) && entry.lastVisit > 0) {
+        tab.lastVisit = entry.lastVisit;
+        state.tabVisitSequence = Math.max(state.tabVisitSequence, tab.lastVisit);
+      }
       if (entry.dirty) {
         const content = await requestResult(db.transaction(DRAFT_STORE).objectStore(DRAFT_STORE).get([...key, entry.path]));
         if (id !== state.projectSessionId || activeTab() !== tab) return;

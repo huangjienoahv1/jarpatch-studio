@@ -1505,13 +1505,14 @@ function detectLanguage(filePath) {
 }
 
 /**
- * 创建独立的只读差异视图，关闭时一起释放编辑器和两份文本模型。
+ * 创建差异视图和变更导航。关闭时保留外部传入的草稿模型，释放临时模型。
  *
  * @param {HTMLElement} container 差异视图容器
  * @param {object} diff 文件差异
+ * @param {Function|null} [editPosition] 从已保存版本的光标位置返回编辑器
  * @returns {{dispose: function()}} 视图释放入口
  */
-function createDiffView(container, diff) {
+function createDiffView(container, diff, editPosition = null) {
   const language = detectLanguage(diff.path);
   const original = monaco.editor.createModel(diff.originalContent ?? '', language);
   const modified = diff.liveModel || monaco.editor.createModel(diff.currentContent ?? '', language);
@@ -1535,11 +1536,45 @@ function createDiffView(container, diff) {
     fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
     fontSize: 13
   });
+  const tools = document.createElement('div');
+  tools.className = 'diff-navigation';
+  const count = document.createElement('span');
+  count.setAttribute('role', 'status');
+  count.textContent = '正在比较…';
+  tools.appendChild(count);
+  const addButton = (text, action) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mini-text-btn';
+    button.textContent = text;
+    button.addEventListener('click', action);
+    tools.appendChild(button);
+    return button;
+  };
+  const previous = addButton('上一处', () => editor.goToDiff('previous'));
+  const next = addButton('下一处', () => editor.goToDiff('next'));
+  previous.disabled = next.disabled = true;
+  if (editPosition) {
+    const edit = addButton('从此处编辑', () => editPosition(editor.getModifiedEditor().getPosition()));
+    edit.title = '退出对比并定位到右侧光标所在行列';
+  }
+  container.before(tools);
+  const changeListener = editor.onDidUpdateDiff(() => {
+    const changes = editor.getLineChanges();
+    previous.disabled = next.disabled = !changes?.length;
+    count.textContent = changes == null ? '正在比较…' : changes.length + ' 处文本差异';
+  });
   editor.setModel({ original, modified });
-  if (diff.line) editor.getModifiedEditor().revealLineInCenter(diff.line);
-  else editor.revealFirstDiff();
+  if (diff.line) {
+    editor.getModifiedEditor().setPosition({ lineNumber: diff.line, column: 1 });
+    editor.getModifiedEditor().revealLineInCenter(diff.line);
+  } else {
+    editor.revealFirstDiff();
+  }
   return {
     dispose() {
+      changeListener.dispose();
+      tools.remove();
       editor.dispose();
       original.dispose();
       if (!diff.liveModel) modified.dispose();
