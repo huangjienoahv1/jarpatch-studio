@@ -1,8 +1,10 @@
 import { format } from 'prettier/standalone';
 import java from 'prettier-plugin-java';
+import { parse } from 'java-parser';
+import { inspectJavaMembers } from './java-members.js';
 import xml from '@prettier/plugin-xml';
 import { applyEdits, format as formatJson, parseTree, printParseErrorCode } from 'jsonc-parser';
-import { checkJavaExpression, offlineJavaMethods } from './java-syntax.js';
+import { checkJavaExpression, offlineJavaMethods, offlineJavaNavigation, validateLocalRename } from './java-syntax.js';
 
 // JSON 只替换空白，保留大整数、字符串转义、重复键及原始键顺序。
 function formatJsonDocument(source, options) {
@@ -19,8 +21,25 @@ function formatJsonDocument(source, options) {
 self.onmessage = async ({ data }) => {
   try {
     const { source, language, tabSize, insertSpaces, eol } = data;
+    if (data.operation === 'javaClassMembers') {
+      self.postMessage({ result: inspectJavaMembers(source, parse(source), data.offset, data.indent, data.selection) });
+      return;
+    }
+    if (data.operation === 'javaCheckInsertion') {
+      parse(source.slice(0, data.offset) + data.insertion + source.slice(data.offset));
+      self.postMessage({ result: true });
+      return;
+    }
+    if (data.operation === 'javaLocalRename') {
+      self.postMessage({ result: validateLocalRename(source, data.binding, data.newName) });
+      return;
+    }
+    if (data.operation === 'javaNavigation') {
+      self.postMessage({ result: offlineJavaNavigation(source) });
+      return;
+    }
     if (data.operation === 'javaMethods') {
-      self.postMessage({ result: offlineJavaMethods(source) });
+      self.postMessage({ result: offlineJavaMethods(source, data.includeMembers === true) });
       return;
     }
     if (data.operation === 'javaExpression') {

@@ -680,18 +680,44 @@
             <dt>Java 后缀补全</dt>
             <dd>在独立一行输入 <code>order.getId().sout</code> 后按 <kbd>Tab</kbd>，可展开成 <code>System.out.println(order.getId());</code>。输入 <code>order.nn</code> 并按 Tab 生成非空判断。也可以在表达式末尾选择「代码操作 → 后缀补全」，按名称或用途搜索。</dd>
             <dd>支持 <code>.sout</code>、<code>.serr</code>、<code>.if</code>、<code>.else</code>、<code>.null</code>、<code>.nn</code>、<code>.while</code>、<code>.for</code>、<code>.var</code>、<code>.return</code>、<code>.throw</code>。本地只解析表达式语法，变量类型和名称用 Tab 填写。启用 IDEA 键位后，完整后缀优先响应 Tab，成员补全列表仍可用回车选择。</dd>
+            <dt>按字段生成 Getter、Setter 和构造器</dt>
+            <dd>将光标放在普通 Java 类中，或先选中几行字段声明。按 <kbd>Alt+Insert</kbd>（macOS 为 <kbd>⌘N</kbd>）或点击「代码操作 → 生成代码」。选择生成内容，按名称或类型筛选字段。「全选」「清空」只影响筛选范围内可选的字段，预览包含筛选外仍勾选的字段。</dd>
+            <dd>仅处理当前类的实例字段。已有的访问器和 final 字段的 Setter 会跳过。构造器中未初始化的 final 字段必须保留，已初始化的 final 字段不可勾选。清空可选字段后请确认预览中的构造器参数。新增带参构造器时会尽可能保留原有的隐式无参构造能力。</dd>
+            <dd>点击「应用到草稿」后，程序检查 Java 语法并插入到类末尾，<kbd>Ctrl+Z</kbd> 可一次撤销。生成不依赖 JDT LS。请核对继承关系、父类构造器、泛型和 Lombok 等注解生成的成员，并编译确认。</dd>
             <dt>包围代码与符号重命名</dt>
             <dd>在 Java 源码中选中完整语句行，或将光标放在一个非空行。选择「代码操作 → 包围代码」，输入 if、for、while、try 或 synchronized，回车套用，再用 Tab 填写条件等占位符。可离线使用，请自行核对语句边界和异常处理。</dd>
-            <dd>连接支持重命名的 JDT LS 后，把光标放在符号上，选「代码操作 → 重命名符号」，输入新名称后回车确认，Esc 取消。只接受当前文件内的修改。服务器返回跨文件修改或文件操作时会整次拒绝。结果保留为草稿，可撤销。引用范围取决于服务端已索引的源码。</dd>
+            <dd>将光标放在声明或使用处，按 <kbd>Shift+F6</kbd> 或选「代码操作 → 重命名符号」。没有 JDT LS 重命名服务时，可在本地重命名当前 Java 草稿的局部变量和参数。输入新名称，核对声明和引用的逐行预览，回车或点击「应用到草稿」。按 Esc 取消，应用后可按 Ctrl+Z 一次撤销。</dd>
+            <dd>离线重命名不会改动注释、字符串或 <code>this.name</code> 这样的字段访问。出现作用域冲突、可能漏改的引用、源码解析失败或预览期间内容发生变化时，保留原文并提示。类型、方法、字段等需要 JDT LS。连接支持重命名的 JDT LS 后使用行内输入框，回车确认。涉及其他文件或文件操作时整次拒绝。</dd>
             <dd>JDT LS 提供读写类型时，光标停在符号上会以蓝色标记读取、橙色标记写入。</dd>
             <dt>方法大纲与跳转</dt>
             <dd>通过「代码操作 → 方法大纲」按方法签名或所属类筛选，回车跳转。未连接 JDT LS 或服务端不提供大纲时，会在本机解析当前草稿，包含未保存的修改。语法不完整时请先补全代码。用上下方法快捷键可在方法与构造器之间跳转，按 Alt+← 返回原位置。</dd>
+            <dt>随处搜索</dt>
+            <dd>按 <kbd>Ctrl+Alt+Shift+N</kbd> 或在「随处搜索」中输入 <code>##</code> 查找项目中的 Java 方法和构造器。输入 <code>##findById</code> 搜索方法名，输入 <code>##OrderService#findById Long</code> 限定所属类和参数。还可以用空格追加包路径或子包名。单个 <code>#</code> 只搜索当前文件。</dd>
+            <dd>「项目方法」和「同名声明」优先解析已打开文件的当前内容，未保存的命中标注「草稿」。未打开的文件按批读取，可直接预览声明附近的代码。换词或退出即停止。底部显示进度和未能读取或解析的文件数量。最多显示 100 条，回车跳转，Alt+← 返回。</dd>
+            <dt>Java 定义跳转与离线查找</dt>
+            <dd>启用 IDEA 键位后，在 Java 标识符上按 <kbd>Ctrl+B</kbd> 或按住 Ctrl 单击（macOS 使用 ⌘）。JDT LS 提供定义服务时使用语义跳转。离线时优先解析当前草稿的作用域，从局部变量或参数的使用处跳到声明，再在声明上执行一次可查看引用。<kbd>Alt+←</kbd> 返回。</dd>
+            <dd>按 <kbd>Alt+F7</kbd> 或点击「代码操作 → 查找引用」。JDT LS 提供引用服务时查找工作区引用，否则只列出当前文件中同一局部变量或参数的引用，可按行号或代码片段筛选。支持方法和构造器参数、普通局部变量、循环变量、Lambda 参数、catch 参数和 try 资源变量。嵌套类捕获的外部变量、模式匹配变量和跨文件成员引用需要 JDT LS。</dd>
+            <dd>右键「查找 Java 声明（本地）」可直接使用本地解析。未识别到局部声明时，按名称和调用形式查找项目源码。完整检索后唯一的类型或被调用方法可直接跳转。也可在「随处搜索 → 同名声明」输入区分大小写的完整名称，查找类型、方法、构造器、字段、枚举常量和 record 组件。项目同名检索不推断变量类型或继承关系。</dd>
+            <dd>点击项目名称旁的「随处搜索」，或启用 IDEA 键位后连按两次 <kbd>Shift</kbd>。先显示已打开和最近关闭的文件。可直接输入类名首字母、多个路径关键词、<code>文件名:行:列</code>、<code>:行号</code> 或 Java 堆栈帧。</dd>
+            <dd>按 <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> 切换范围。输入 <code>#</code> 查当前文件方法，<code>&gt;</code> 查操作，<code>@</code> 查项目书签。选中带行号的结果时，可预览已打开文件中的草稿。回车打开，Esc 取消。<kbd>Shift+Enter</kbd> 使用现有筛选条件转到项目搜索，只搜索已保存的内容和文件名。</dd>
+            <dt>书签、问题与改动</dt>
+            <dd>点击文件路径旁的书签图标标记当前行，再点取消。底部「书签」列出整个项目的标记，输入路径、编号或已打开文件的行内容进行筛选。回车跳转，选中列表项后按 Delete 移除书签。数字 0–9 每个编号只指向一个位置，重新分配会移动原编号。</dd>
+            <dd>底部「问题」汇总当前文件的错误、警告和信息，可按来源或消息筛选。F2 和 Shift+F2 在当前文件的问题之间切换，重命名使用 Shift+F6。F8 和 Shift+F8 仍按编译问题列表的筛选结果跨文件跳转。</dd>
+            <dd>底部「改动」显示相对导入基线的差异块数量。点击后可按新增、修改、删除或行内容筛选。回车定位，Shift+回车直接查看该处对比。纯删除定位在删除位置后的行，文件末尾删除定位到最后一行。</dd>
+            <dt>专注编辑与缩放</dt>
+            <dd>点击底部「专注编辑」暂时隐藏项目栏、文件树、分析和日志，再次点击恢复。项目搜索、手动定位到文件树、打开分析或启动任务时会退出专注模式。在代码区或中文预览中按住 Ctrl 滚动鼠标可调整字号，macOS 也可用 ⌘。两处共用本机字号设置。</dd>
           </dl>
           <div class="help-table-wrap">
             <table class="help-table">
               <thead><tr><th>主编辑区操作</th><th>Windows / Linux</th><th>macOS</th></tr></thead>
               <tbody>
                 <tr><td>复制当前行或选区到后面</td><td>Ctrl+D</td><td>⌘D</td></tr>
+                <tr><td>切换单词或选区大小写</td><td>Ctrl+Shift+U</td><td>⌘⇧U</td></tr>
+                <tr><td>切换当前行书签 / 查看项目书签</td><td>F11 / Shift+F11</td><td>F3 / ⌘F3</td></tr>
+                <tr><td>设置 / 跳到数字书签</td><td>Ctrl+Shift+数字 / Ctrl+数字</td><td>⌃⇧数字 / ⌃数字</td></tr>
+                <tr><td>下一条 / 上一条当前文件问题</td><td>F2 / Shift+F2</td><td>F2 / ⇧F2</td></tr>
+                <tr><td>上一个 / 下一个改动块</td><td>Ctrl+Alt+Shift+↑ / ↓</td><td>⌃⌥⇧↑ / ↓</td></tr>
+                <tr><td>进入 / 退出专注编辑</td><td>Ctrl+Shift+F12</td><td>⌘⇧F12</td></tr>
                 <tr><td>删除行 / 重做</td><td>Ctrl+Y / Ctrl+Shift+Z</td><td>⌘⌫ / ⌘⇧Z</td></tr>
                 <tr><td>上移 / 下移代码行</td><td>Alt+Shift+↑ / ↓</td><td>⌥⇧↑ / ↓</td></tr>
                 <tr><td>下方 / 上方插入新行</td><td>Shift+Enter / Ctrl+Alt+Enter</td><td>⇧⏎ / ⌘⌥⏎</td></tr>
@@ -701,15 +727,18 @@
                 <tr><td>多选下一个 / 全部匹配项</td><td>Alt+J / Ctrl+Alt+Shift+J</td><td>⌃G / ⌘⌃G</td></tr>
                 <tr><td>替换 / 格式化文件</td><td>Ctrl+R / Ctrl+Alt+L</td><td>⌘R / ⌘⌥L</td></tr>
                 <tr><td>包围 Java 代码</td><td>Ctrl+Alt+T</td><td>⌘⌥T</td></tr>
+                <tr><td>生成访问器或构造器</td><td>Alt+Insert</td><td>⌘N</td></tr>
                 <tr><td>选择 Java 后缀补全</td><td>Ctrl+Alt+J</td><td>⌘⌥J</td></tr>
-                <tr><td>重命名符号（JDT LS）</td><td>Shift+F6</td><td>⇧F6</td></tr>
+                <tr><td>重命名符号（离线限局部变量和参数）</td><td>Shift+F6</td><td>⇧F6</td></tr>
                 <tr><td>上一个 / 下一个方法</td><td>Alt+↑ / ↓</td><td>⌃⇧↑ / ↓</td></tr>
                 <tr><td>跳转到 Java 类 / 快速打开文件</td><td>Ctrl+N / Ctrl+Shift+N</td><td>⌘O / ⌘⇧O</td></tr>
                 <tr><td>命令面板 / 跳到行</td><td>Ctrl+Shift+A / Ctrl+G</td><td>⌘⇧A / ⌘L</td></tr>
                 <tr><td>参数提示 / 悬浮文档（JDT LS）</td><td>Ctrl+P / Ctrl+Q</td><td>⌘P / F1</td></tr>
-                <tr><td>跳到定义 / 查找实现（JDT LS）</td><td>Ctrl+B / Ctrl+Alt+B</td><td>⌘B / ⌘⌥B</td></tr>
+                <tr><td>跳到定义 / 离线定位声明</td><td>Ctrl+B 或 Ctrl+单击</td><td>⌘B 或 ⌘+单击</td></tr>
+                <tr><td>查找实现（JDT LS）</td><td>Ctrl+Alt+B</td><td>⌘⌥B</td></tr>
                 <tr><td>方法大纲</td><td>Ctrl+F12</td><td>⌘F12</td></tr>
-                <tr><td>查找引用（JDT LS）</td><td>Alt+F7</td><td>⌥F7</td></tr>
+                <tr><td>项目方法</td><td>Ctrl+Alt+Shift+N</td><td>⌘⌥⇧N</td></tr>
+                <tr><td>查找引用（离线限局部变量和参数）</td><td>Alt+F7</td><td>⌥F7</td></tr>
                 <tr><td>快速修复 / 整理 import（JDT LS）</td><td>Alt+Enter / Ctrl+Alt+O</td><td>⌥⏎ / ⌘⌥O</td></tr>
               </tbody>
             </table>
@@ -1461,6 +1490,10 @@
             <div class="project-title-row">
               <span id="currentProjectBadge" class="pkg-badge" hidden></span>
               <div id="currentProjectName" class="project-name">未打开项目</div>
+              <button id="everywhereBtn" type="button" class="mini-text-btn" aria-haspopup="dialog" aria-controls="editorPicker" disabled>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5"/><path d="m10 10 4 4"/></svg>
+                随处搜索
+              </button>
             </div>
             <div id="currentProjectMeta" class="project-meta">请选择一个 Jar 或 War 文件开始</div>
           </div>
@@ -1669,6 +1702,9 @@
                 </div>
                 <button id="navBackBtn" class="mini-icon-btn" disabled type="button" aria-label="后退" title="后退（Alt+←）">←</button>
                 <button id="navForwardBtn" class="mini-icon-btn" disabled type="button" aria-label="前进" title="前进（Alt+→）">→</button>
+                <button id="bookmarkToggle" class="mini-icon-btn" disabled type="button" aria-label="切换当前行书签" aria-pressed="false" title="切换当前行书签">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 2h9v12L8 11l-4.5 3Z"/></svg>
+                </button>
                 <button id="revealFileBtn" class="mini-icon-btn" type="button" disabled title="在文件树中定位当前文件" aria-label="在文件树中定位当前文件">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m6 6h4M12 18v4M2 12h4"/></svg>
                 </button>
@@ -1684,7 +1720,8 @@
                 <button id="methodOutlineBtn" class="editor-btn" type="button" disabled title="当前 Java 文件的方法（Ctrl+Shift+O）">方法大纲</button>
                 <button id="surroundCodeBtn" class="editor-btn" type="button" disabled title="用 if、try 等结构包围选区或当前行">包围代码…</button>
                 <button id="postfixBtn" class="editor-btn" type="button" disabled title="在单行表达式末尾选择要展开的后缀">后缀补全…</button>
-                <button id="renameSymbolBtn" class="editor-btn" type="button" disabled title="使用 JDT LS 重命名当前文件内的符号，不跨文件修改">重命名符号…</button>
+                <button id="generateMembersBtn" class="editor-btn" type="button" disabled title="选择字段生成 Getter、Setter 或构造器（Alt+Insert / ⌘N）">生成代码…</button>
+                <button id="renameSymbolBtn" class="editor-btn" type="button" disabled title="重命名当前文件的符号">重命名符号…</button>
                 <button id="referencesBtn" class="editor-btn" type="button" disabled>查找引用</button>
                 <button id="implementationsBtn" class="editor-btn" type="button" disabled>查找实现</button>
                 <button id="quickFixBtn" class="editor-btn" type="button" disabled title="打开 Java 快速修复菜单">快速修复</button>
@@ -1815,8 +1852,12 @@
           <span class="intel-dot" aria-hidden="true"></span>
           <span id="editorIntelligenceText">Monaco 编辑器正在初始化</span>
         </div>
+        <button class="status-action" id="problemListBtn" type="button" aria-haspopup="dialog" hidden>问题</button>
+        <button class="status-action" id="changeListBtn" type="button" aria-haspopup="dialog" title="查看当前文件相对导入基线的改动" hidden>改动</button>
+        <button class="status-action" id="bookmarkListBtn" type="button" aria-haspopup="dialog" title="查看项目书签" hidden>书签</button>
       </div>
       <div class="status-bar-right">
+        <button class="status-action" id="focusEditorBtn" type="button" aria-pressed="false" title="隐藏或恢复项目栏、文件树、分析与日志" hidden>专注编辑</button>
         <span id="statusCursorPos" class="status-item" hidden>行 1, 列 1</span>
         <span id="statusLanguage" class="status-item" hidden>Plain Text</span>
         <label class="status-encoding" title="仅资源文件可切换编码，Java 源码固定 UTF-8">
@@ -1838,6 +1879,54 @@
   <script src="api-client.js"></script>
   <script src="ui-dialogs.js"></script>
   <script src="auth-renderer.js"></script>
+  <dialog id="generateMembers" class="editor-work-dialog" aria-labelledby="generateMembersTitle">
+    <form id="memberForm">
+      <h3 id="generateMembersTitle">生成 Java 代码</h3>
+      <div id="memberOptions" hidden>
+        <label for="memberMode">生成内容</label>
+        <select id="memberMode">
+          <option value="both">Getter 和 Setter</option>
+          <option value="getter">Getter</option>
+          <option value="setter">Setter</option>
+          <option value="constructor">构造器</option>
+        </select>
+        <input type="search" id="memberQuery" class="modal-filter-input" placeholder="筛选字段名或类型" aria-label="按名称或类型筛选字段">
+        <div class="member-columns">
+          <section>
+            <div class="member-caption">
+              <span id="memberFieldCount">实例字段</span>
+              <button id="memberSelectAll" type="button" class="mini-text-btn" title="选中当前筛选范围内的可选字段">全选</button>
+              <button id="memberSelectNone" type="button" class="mini-text-btn" title="取消当前筛选范围内可选字段的勾选">清空</button>
+            </div>
+            <div id="memberFields" aria-label="实例字段" role="group"></div>
+          </section>
+          <section>
+            <div class="member-caption">插入预览</div>
+            <pre id="memberPreview" aria-label="生成代码预览" tabindex="0"></pre>
+          </section>
+        </div>
+      </div>
+      <p id="memberStatus" role="status"></p>
+      <div class="local-rename-actions">
+        <button id="memberCancel" class="tool-btn" type="button">取消</button>
+        <button id="memberApply" class="tool-btn tool-btn-accent" type="submit" disabled>应用到草稿</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="localRename" class="editor-work-dialog" aria-labelledby="localRenameTitle">
+    <form id="localRenameForm">
+      <h3 id="localRenameTitle">重命名局部变量或参数</h3>
+      <label for="localRenameName">新名称</label>
+      <input id="localRenameName" class="modal-filter-input" type="text" autocomplete="off" spellcheck="false" aria-describedby="localRenameStatus">
+      <div id="localRenameSummary"></div>
+      <div id="localRenamePreview" tabindex="0" role="region" aria-label="声明和引用修改预览"></div>
+      <p id="localRenameStatus" role="status"></p>
+      <div class="local-rename-actions">
+        <button class="tool-btn" type="button" id="localRenameCancel">取消</button>
+        <button class="tool-btn tool-btn-accent" type="submit" id="localRenameApply" disabled>应用到草稿</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="editorCompare" class="editor-work-dialog" aria-labelledby="editorCompareTitle">
     <h3 id="editorCompareTitle"></h3>
     <div id="editorCompareLabels" class="diff-side-labels"></div>
@@ -1858,17 +1947,33 @@
   </dialog>
   <dialog id="editorPicker" class="editor-work-dialog" aria-labelledby="editorPickerTitle">
     <h3 id="editorPickerTitle"></h3>
+    <div id="everywhereScopes" role="group" aria-label="搜索范围" hidden>
+      <button type="button" data-scope="all">全部</button>
+      <button type="button" data-scope="files">文件</button>
+      <button type="button" data-scope="methods">本文件方法</button>
+      <button type="button" data-scope="symbols">项目方法</button>
+      <button type="button" data-scope="declarations">同名声明</button>
+      <button type="button" data-scope="actions">操作</button>
+      <button type="button" data-scope="bookmarks">书签</button>
+      <button type="button" data-scope="problems">本文件问题</button>
+    </div>
     <div id="pickerFolderBar" hidden>
       <span id="pickerFolderPath"></span>
       <button class="mini-text-btn" id="pickerAllFilesBtn" type="button">切换到整个项目</button>
     </div>
     <input id="editorPickerQuery" aria-label="筛选文件或位置" placeholder="输入类名、文件名或路径" autocomplete="off">
     <select id="editorPickerList" size="12" aria-label="匹配的位置"></select>
+    <div id="everywherePreview" aria-label="打开文件的代码预览" hidden></div>
     <p id="editorPickerStatus" role="status"></p>
     <form method="dialog"><button class="tool-btn">关闭</button></form>
   </dialog>
   <script src="editor-session.js"></script>
   <script src="editor-workspace.js"></script>
+  <script src="editor-navigation.js"></script>
+  <script src="editor-rename.js"></script>
+  <script src="editor-members.js"></script>
+  <script src="editor-method-search.js"></script>
+  <script src="editor-everywhere.js"></script>
   <script src="workbench-logs.js"></script>
   <script src="diff-review.js"></script>
   <script src="renderer.js"></script>

@@ -282,6 +282,22 @@ public class ProjectController {
     }
 
     /**
+     * 按顺序分批筛选项目方法搜索需要解析的 Java 源文件。
+     *
+     * @param projectId 当前项目 ID
+     * @param keyword 方法名片段
+     * @param paths 文件索引中的相对路径
+     * @return 已处理的路径及命中的正文，未处理的路径由调用方继续提交
+     * @throws IOException 项目工作区不可读时抛出
+     */
+    @PostMapping("/{projectId}/files/java-candidates")
+    public ApiResponse<List<FileContentService.MethodCandidate>> methodCandidates(
+            @PathVariable("projectId") String projectId, @RequestParam("keyword") String keyword,
+            @RequestBody List<String> paths) throws IOException {
+        return ApiResponse.success(fileContentService.methodCandidates(requireProject(projectId), paths, keyword));
+    }
+
+    /**
      * 按前端目录展开动作查询一个目录的直接子节点。
      *
      * @param projectId 项目 ID

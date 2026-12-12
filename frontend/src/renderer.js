@@ -763,6 +763,8 @@ function releaseInactiveTabs() {
   }
   closeEditorMenus();
   resetJumpHistory();
+  restoreBookmarks([]);
+  setEditorFocusMode(false);
   stopFileBaseline();
   indexedTree = null;
   fileIndex = null;
@@ -1022,6 +1024,7 @@ async function closeEditorTab(targetPath) {
  * 清空当前打开的文件状态并回到编辑器空态，同时保持项目已打开。
  */
 function clearActiveFileState() {
+  if (!state.openTabs.length) setEditorFocusMode(false);
   stopFileBaseline();
   document.getElementById('fileBaselineBtn').disabled = true;
   state.documentSessionId++;
@@ -1029,6 +1032,7 @@ function clearActiveFileState() {
   closeUnicodePreview();
   elements.editor.closeDocument();
   elements.editor.disabled = true;
+  renderBookmarks();
   elements.saveBtn.disabled = true;
   elements.saveBtn.classList.remove('busy');
   elements.fileEncodingSelect.disabled = true;
@@ -1207,6 +1211,10 @@ function isJavaSourceFile(filePath) {
  */
 function updateEditorActionButtons() {
   const hasFile = Boolean(state.currentProject && state.currentFilePath);
+  focusEditorBtn.hidden = !hasFile;
+  updateBookmarkButtons();
+  updateFileProblems();
+  changeListBtn.hidden = !hasFile || !changeBlocks?.length || state.unicodePreviewOpen;
   // 只读中文预览态禁用源码级修复与 AI 改写入口，避免操作隐藏中的源编辑器。
   const editableView = hasFile && !activeTab()?.readOnly && !state.unicodePreviewOpen;
   const javaFile = editableView && isJavaSourceFile(state.currentFilePath);
@@ -1218,12 +1226,19 @@ function updateEditorActionButtons() {
   document.getElementById('fileBaselineBtn').disabled = !hasFile || activeTab()?.baselineText == null || state.unicodePreviewOpen;
   document.getElementById('formatDocumentBtn').disabled = !canFormatDocument() || state.formattingTab === activeTab();
   elements.findInEditorBtn.disabled = !hasFile;
-  document.getElementById('referencesBtn').disabled = !javaFile || !state.languageServerReady;
+  const references = document.getElementById('referencesBtn');
+  references.disabled = !javaFile;
+  references.title = elements.editor.hasWorkspaceReferences()
+    ? '查找 JDT LS 已索引工作区中的引用' : '查找当前草稿内的局部变量和参数引用';
   document.getElementById('implementationsBtn').disabled = !javaFile || !state.languageServerReady;
   document.getElementById('methodOutlineBtn').disabled = !javaFile;
   document.getElementById('surroundCodeBtn').disabled = !javaFile || elements.editor.disabled;
   document.getElementById('postfixBtn').disabled = !javaFile || elements.editor.disabled;
-  document.getElementById('renameSymbolBtn').disabled = !javaFile || !state.languageServerReady || !elements.editor.canRename();
+  document.getElementById('generateMembersBtn').disabled = !javaFile || elements.editor.disabled;
+  const rename = document.getElementById('renameSymbolBtn');
+  rename.disabled = !javaFile || elements.editor.disabled;
+  rename.title = elements.editor.canRename() ? '使用 JDT LS 重命名当前文件中的符号'
+    : '预览并重命名当前文件中的局部变量或参数';
   elements.quickFixBtn.disabled = !javaFile || !state.languageServerReady;
   elements.organizeImportsBtn.disabled = !javaFile || !state.languageServerReady;
   elements.aiInlineBtn.disabled = !editableView || !aiEnabled;
@@ -1718,6 +1733,7 @@ function restoreWorkspaceControls() {
   elements.analysisToggleBtn.disabled = false;
   elements.analysisCloseBtn.disabled = false;
   document.getElementById('openFilePickerBtn').disabled = !state.currentProject;
+  everywhereBtn.disabled = !state.currentProject;
   document.getElementById('recentTabsBtn').disabled = !state.closedTabs.length || state.savingTabsForCompile;
   updateTabMenuActions();
   elements.compactFoldersBtn.disabled = !state.currentProject;
@@ -1750,6 +1766,10 @@ function restoreWorkspaceControls() {
  * 锁定工作台控件，避免任务执行期间并发修改。
  */
 function lockWorkspaceControls() {
+  everywhereBtn.disabled = true;
+  setEditorFocusMode(false);
+  focusEditorBtn.hidden = true;
+  bookmarkToggle.disabled = true;
   elements.openArchiveBtn.disabled = true;
   elements.sidebarQuickOpenBtn.disabled = true;
   elements.settingsBtn.disabled = true;
@@ -1776,6 +1796,7 @@ function lockWorkspaceControls() {
   elements.editor.disabled = true;
   document.getElementById('surroundCodeBtn').disabled = true;
   document.getElementById('postfixBtn').disabled = true;
+  document.getElementById('generateMembersBtn').disabled = true;
   document.getElementById('renameSymbolBtn').disabled = true;
   for (const id of ['openFilePickerBtn', 'recentTabsBtn', 'lastEditBtn', 'draftTabsBtn', 'closeOtherSavedTabsBtn', 'fileBaselineBtn', 'referencesBtn', 'implementationsBtn', 'methodOutlineBtn', 'saveAllBtn', 'formatDocumentBtn']) {
     document.getElementById(id).disabled = true;
@@ -3506,6 +3527,7 @@ async function openFile(node, encoding = null, initialViewState = null) {
     elements.fileEncodingSelect.value = tab.encoding;
     elements.fileEncodingSelect.disabled = isJavaSourceFile(tab.path);
     elements.editor.setReadOnly(tab.readOnly);
+    renderBookmarks();
     elements.saveBtn.disabled = tab.readOnly;
     const excess = state.openTabs.length - MAX_OPEN_EDITOR_TABS;
     if (openingNewTab && excess > 0 && !editorSession?.loading) {
@@ -4462,6 +4484,7 @@ async function openFileFromAnalysis(filePath) {
 }
 
 function setAnalysisPanelOpen(open) {
+  if (open) setEditorFocusMode(false);
   state.analysisOpen = open;
   elements.contentGrid.classList.toggle('analysis-open', open);
   elements.analysisPanel.setAttribute('aria-hidden', String(!open));
@@ -4744,6 +4767,7 @@ function forgetReplacedArchiveTabs(treePath) {
   const xmlPrefix = nestedXmlFolder(treePath);
   const sourcePrefix = `sources/nested-jars/${archive}/`;
   const belongsToArchive = tab => tab.path.startsWith(xmlPrefix) || tab.path.startsWith(sourcePrefix);
+  dropArchiveBookmarks(belongsToArchive);
   if (lastEditLocation && belongsToArchive(lastEditLocation)) lastEditLocation = null;
   const staleTabs = state.openTabs.filter(belongsToArchive);
   state.closedTabs = state.closedTabs.filter(tab => !belongsToArchive(tab));
@@ -5323,6 +5347,8 @@ function closeModalById(modalId) {
  * 退出登录或会话失效时，收起所有已打开的工作台非阻塞弹窗。
  */
 function closeAllWorkbenchOverlays() {
+  if (memberDialog.open) memberDialog.close();
+  if (localRenameDialog.open) localRenameDialog.close();
   if (elements.treeActions.open) elements.treeActions.close();
   if (elements.helpDialog.open) elements.helpDialog.close();
   if (state.currentInspection) elements.cancelDecompileBtn.click();
@@ -5909,6 +5935,7 @@ document.addEventListener('keydown', (event) => {
       && state.currentProject && !elements.searchInput.disabled && !workspaceOverlayOpen()) {
     event.preventDefault();
     event.stopPropagation();
+    setEditorFocusMode(false);
     const view = state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor;
     const keyword = view?.getProjectSearchSelection();
     if (keyword && keyword !== elements.searchInput.value) {
@@ -5936,10 +5963,13 @@ async function initializeApplication() {
   const connection = await window.jarPatch.getBackendConnection();
   window.jarPatchApiClient.configure(connection);
   elements.editor.onOpenDefinition(jumpToLocation);
+  elements.editor.onDeclarationLookup(lookupJavaDeclaration);
+  elements.editor.onProblemsChanged(updateFileProblems);
   elements.editor.onMethodNavigation(jumpToAdjacentMethod);
   elements.editor.onLanguageStatus(handleLanguageStatus);
   elements.editor.onCursorChange(position => {
     updateCursorStatus(position);
+    updateBookmarkButtons();
     scheduleSessionWrite();
   });
   elements.editor.setAiCompletionProvider(provideAiInlineCompletion);
@@ -6001,7 +6031,10 @@ elements.aiAssistantDialog.addEventListener('click', (event) => {
     closeAiAssistantDialog();
   }
 });
-elements.editor.addEventListener('input', () => {
+elements.editor.addEventListener('input', event => {
+  // 整篇替换会把全部跟踪点推到文末，沿用原行号重新挂载，普通增删则跟随模型。
+  if (event.replacedDocument) renderBookmarks();
+  else syncBookmarkLines();
   const tab = activeTab();
   rememberEditLocation(tab);
   if (tab && !state.staleCompilePaths.has(tab.path) && state.compileProblems.some(problem => problem.path === tab.path)) {

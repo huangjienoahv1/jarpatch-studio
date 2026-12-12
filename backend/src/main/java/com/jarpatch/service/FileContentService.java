@@ -23,10 +23,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 保真文本文件读写服务。
@@ -40,6 +42,22 @@ import java.util.Map;
  */
 @Service
 public class FileContentService {
+
+    private static final int METHOD_SEARCH_BATCH_LIMIT = 64;
+    private static final int METHOD_SEARCH_BATCH_BYTES = 1024 * 1024;
+    private static final String INVALID_METHOD_BATCH = "方法搜索每批应提交 1 至 64 个 Java 源文件路径";
+    private static final String METHOD_FILE_UNREADABLE = "无法读取该 Java 源文件";
+
+    /**
+     * 项目方法检索的单文件读取结果，未命中时不返回正文，读失败时单独说明原因。
+     *
+     * @param path 项目相对路径
+     * @param source 命中关键词的源码，供本地语法解析
+     * @param hash 命中源码的字节哈希，用于复用已解析的声明
+     * @param error 无法参与检索的原因
+     */
+    public record MethodCandidate(String path, String source, String hash, String error) {
+    }
 
     /** 编辑器提交的预期哈希与磁盘版本不符，供控制器返回可恢复的版本冲突。 */
     public static final class FileVersionConflictException extends IllegalStateException {
@@ -128,6 +146,58 @@ public class FileContentService {
      */
     public FileContentView read(ProjectRecord project, String relativePath) throws IOException {
         return read(project, relativePath, null);
+    }
+
+    /**
+     * 依次检查文件索引中的 Java 源码，只将包含方法名片段的正文交给编辑器解析。
+     * 每批按读取字节数分段，单个较大文件仍遵循项目编辑上限。返回项数即已消费的路径数。
+     *
+     * @param project 已校验访问权限的项目
+     * @param paths 本批候选文件的项目相对路径
+     * @param keyword 方法名的字面量片段
+     * @return 与请求顺序一致的已检查文件，不写入工作区
+     * @throws IOException 项目根目录不可用时抛出
+     */
+    public List<MethodCandidate> methodCandidates(ProjectRecord project, List<String> paths, String keyword)
+            throws IOException {
+        if (paths == null || paths.isEmpty() || paths.size() > METHOD_SEARCH_BATCH_LIMIT) {
+            throw new IllegalArgumentException(INVALID_METHOD_BATCH);
+        }
+        if (keyword == null || keyword.isBlank()) {
+            throw new IllegalArgumentException(JarPatchConstants.MESSAGE_SEARCH_KEYWORD_EMPTY);
+        }
+        Pattern pattern = Pattern.compile(keyword.strip(), Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        long limit = projectSettingsService.maxEditableFileBytes(project.getId());
+        Path root = workspaceService.projectRoot(project).toRealPath();
+        List<MethodCandidate> results = new ArrayList<>();
+        long bytesRead = 0;
+        for (String relative : paths) {
+            try {
+                Path path = resolveWorkspacePath(project, relative).toRealPath();
+                Path directory = relative.startsWith(JarPatchConstants.TREE_SOURCE_PREFIX)
+                        ? root.resolve(JarPatchConstants.WORKSPACE_SOURCE_DIR)
+                        : root.resolve(JarPatchConstants.WORKSPACE_EXTRACTED_DIR);
+                if (!path.startsWith(directory) || !Files.isRegularFile(path) || fileKindService.detect(path) != FileKind.JAVA) {
+                    throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_NOT_EDITABLE);
+                }
+                long size = Files.size(path);
+                if (size > limit) {
+                    throw new IllegalArgumentException(JarPatchConstants.MESSAGE_FILE_TOO_LARGE_TO_EDIT);
+                }
+                if (bytesRead > 0 && bytesRead + size > METHOD_SEARCH_BATCH_BYTES) {
+                    break;
+                }
+                bytesRead += size;
+                TextSnapshot snapshot = readSnapshot(path, JarPatchConstants.UTF_8, true);
+                boolean match = pattern.matcher(snapshot.content).find();
+                results.add(new MethodCandidate(relative, match ? snapshot.content : null, match ? snapshot.hash : null, null));
+            } catch (IllegalArgumentException error) {
+                results.add(new MethodCandidate(relative, null, null, error.getMessage()));
+            } catch (IOException error) {
+                results.add(new MethodCandidate(relative, null, null, METHOD_FILE_UNREADABLE));
+            }
+        }
+        return results;
     }
 
     /**

@@ -68,7 +68,9 @@ function writeEditorSession(discard = false) {
   for (const path of session.dirtyPaths) {
     if (!tabs.get(path)?.dirty) drafts.delete([...session.key, path]);
   }
-  tx.objectStore(SESSION_STORE).put({ tabs: Array.from(tabs.values()), active: state.currentFilePath }, session.key);
+  tx.objectStore(SESSION_STORE).put({
+    tabs: Array.from(tabs.values()), active: state.currentFilePath, bookmarks: projectBookmarks
+  }, session.key);
   session.versions = versions;
   session.dirtyPaths = new Set([...tabs.values()].filter(tab => tab.dirty).map(tab => tab.path));
   tx.onabort = () => {
@@ -98,6 +100,7 @@ async function restoreEditorSession(project, id) {
       pending: new Map(entries.filter(entry => entry.dirty).map(entry => [entry.path, entry])),
       dirtyPaths: new Set(entries.filter(entry => entry.dirty).map(entry => entry.path)) };
     editorSession = session;
+    restoreBookmarks(saved?.bookmarks);
     for (const entry of entries) {
       if (id !== state.projectSessionId) return;
       if (!await openFile(entry, entry.encoding)) continue;
@@ -134,6 +137,7 @@ async function restoreEditorSession(project, id) {
   } finally {
     if (id === state.projectSessionId && editorSession) {
       editorSession.loading = false;
+      renderBookmarks();
       scheduleSessionWrite();
     }
   }

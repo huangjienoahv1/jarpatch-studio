@@ -10,6 +10,7 @@ const PICKER_LIMIT = 100;
 const CLASS_PICKER_TITLE = '跳转到 Java 类';
 const SURROUND_PICKER_TITLE = '包围代码';
 const POSTFIX_PICKER_TITLE = '后缀补全';
+const REFERENCE_TITLE = '查找引用';
 let pickerRows = [];
 let visibleRows = [];
 let pickerHint = '';
@@ -49,6 +50,10 @@ function inPickerFolder(path) {
 }
 
 function filterPicker() {
+  if (pickerQuery.dataset.mode === 'everywhere') {
+    filterEverywhere();
+    return;
+  }
   const input = pickerQuery.value.trim();
   const classes = pickerQuery.dataset.mode === 'classes';
   const files = classes || pickerQuery.dataset.mode === 'files';
@@ -89,11 +94,16 @@ function filterPicker() {
       matches.sort((a, b) => rank(a) - rank(b));
     }
   }
-  visibleRows = matches.slice(0, PICKER_LIMIT);
-  if (hasPosition && visibleRows.length) {
-    visibleRows = visibleRows.map(row => ({ ...row, line: target.line, column: target.column }));
+  const rows = matches.slice(0, PICKER_LIMIT);
+  if (hasPosition && rows.length) {
     hint = ['第 ' + target.line + ' 行，第 ' + target.column + ' 列', hint].filter(Boolean).join(' · ');
   }
+  renderPickerRows(hasPosition ? rows.map(row => ({ ...row, line: target.line, column: target.column })) : rows,
+    matches.length, hint);
+}
+
+function renderPickerRows(rows, total, hint) {
+  visibleRows = rows;
   pickerList.replaceChildren(...visibleRows.map(row => {
     const label = pickerFolder && row.path.startsWith(pickerFolder)
       ? row.path.slice(pickerFolder.length) : row.label || row.path;
@@ -102,7 +112,7 @@ function filterPicker() {
     return option;
   }));
   pickerList.selectedIndex = visibleRows.length ? 0 : -1;
-  pickerStatus.textContent = [matches.length + ' 项' + (matches.length > PICKER_LIMIT ? '，显示前 ' + PICKER_LIMIT + ' 项' : ''), hint].filter(Boolean).join(' · ');
+  pickerStatus.textContent = [total + ' 项' + (total > PICKER_LIMIT ? '，显示前 ' + PICKER_LIMIT + ' 项' : ''), hint].filter(Boolean).join(' · ');
 }
 
 async function showLocationPicker(title, loadRows, onSelect = jumpToLocation, initialQuery = '', folder = '') {
@@ -113,11 +123,19 @@ async function showLocationPicker(title, loadRows, onSelect = jumpToLocation, in
   pickerRows = [];
   pickerHint = '正在读取…';
   setPickerFolder(folder);
+  clearEverywhere();
   pickerQuery.dataset.mode = title === CLASS_PICKER_TITLE ? 'classes' : title === '快速打开' ? 'files' : 'locations';
+  if (title === BOOKMARK_TITLE) pickerQuery.dataset.mode = 'bookmarks';
+  if (title === PROBLEM_TITLE) pickerQuery.dataset.mode = 'problems';
+  if (title === CHANGE_TITLE) pickerQuery.dataset.mode = 'changes';
   document.getElementById('editorPickerTitle').textContent = title;
   if (title === CLASS_PICKER_TITLE) pickerQuery.placeholder = '类名、首字母（如 OSI）或全限定类名';
   else if (title === SURROUND_PICKER_TITLE) pickerQuery.placeholder = '输入 if、try 等关键词，回车应用';
   else if (title === POSTFIX_PICKER_TITLE) pickerQuery.placeholder = '输入后缀或用途，如 sout、非空、循环';
+  else if (title === BOOKMARK_TITLE) pickerQuery.placeholder = '输入编号、路径或已打开文件中的行内容';
+  else if (title === PROBLEM_TITLE) pickerQuery.placeholder = '按级别、行号、来源或消息筛选';
+  else if (title === CHANGE_TITLE) pickerQuery.placeholder = '按改动类型、行号或行内容筛选';
+  else if (title === REFERENCE_TITLE) pickerQuery.placeholder = '输入行号、代码片段或路径筛选引用';
   else if (pickerQuery.dataset.mode === 'files') pickerQuery.placeholder = '文件名、文件:行:列 或 Java 堆栈行';
   else pickerQuery.placeholder = title === '方法大纲' ? '输入方法名、参数类型或所属类' : '输入类名、文件名或路径';
   pickerQuery.value = initialQuery;
@@ -151,6 +169,7 @@ let baselineRequest = 0;
 
 function stopFileBaseline() {
   ++baselineRequest;
+  setChangeBlocks(null);
   baselineTracker?.();
   baselineTracker = null;
   if (compareDialog.open) compareDialog.close();
@@ -169,7 +188,7 @@ async function loadFileBaseline(tab) {
     tab.baselineText = view?.content ?? '';
     if (!state.currentTask && !state.taskStarting) updateEditorActionButtons();
     baselineTracker = elements.editor.trackBaseline(tab.baselineText, line => showFileChanges(line),
-      error => notify('差异标记计算失败：' + error.message, NOTICE_TYPE_ERROR));
+      error => notify('差异标记计算失败：' + error.message, NOTICE_TYPE_ERROR), setChangeBlocks);
   } catch (error) {
     if (request === baselineRequest) notify('导入基线读取失败：' + error.message, NOTICE_TYPE_ERROR);
   }
@@ -235,11 +254,47 @@ function showFileChanges(line) {
 document.getElementById('fileBaselineBtn').addEventListener('click', () => showFileChanges());
 
 for (const [id, title, method] of [
-  ['referencesBtn', '查找引用', 'references'],
+  ['referencesBtn', REFERENCE_TITLE, 'references'],
   ['implementationsBtn', '查找实现', 'implementation']
 ]) {
   document.getElementById(id).addEventListener('click', () =>
-    showLocationPicker(title, () => elements.editor.symbolLocations(method)));
+    showLocationPicker(title, () => elements.editor.symbolLocations(method, state.currentFilePath)));
+}
+
+// 声明和上下方法可能等待同一次解析。只接受最后一次跳转，期间打开过选择器也视为取消。
+let symbolJumpRequest = 0;
+function beginSymbolJump(origin) {
+  const request = ++symbolJumpRequest;
+  const pickerId = pickerRequest;
+  const documentId = state.documentSessionId;
+  const model = elements.editor.model;
+  const version = model.getVersionId();
+  return () => request === symbolJumpRequest && pickerId === pickerRequest &&
+    documentId === state.documentSessionId && model === elements.editor.model && !model.isDisposed() &&
+    version === model.getVersionId() && sameLocation(origin, currentLocation()) &&
+    !navigationBlocked() && !state.unicodePreviewOpen;
+}
+
+async function lookupJavaDeclaration(target) {
+  if (navigationBlocked() || state.unicodePreviewOpen) return;
+  const tab = activeTab();
+  if (!tab || !isJavaSourceFile(tab.path)) return;
+  // 方法调用和构造表达式不会绑定到局部变量，不需要额外解析一次当前文件。
+  if (target.call || target.construction) return openEverywhere('declarations', target);
+  const current = beginSymbolJump(currentLocation());
+  let local;
+  try {
+    local = await elements.editor.localBinding(target.range.getStartPosition());
+  } catch (error) {
+    if (!current()) return;
+    notify('当前文件作用域解析失败，将查找项目同名声明：' + error.message, NOTICE_TYPE_INFO);
+  }
+  if (!current()) return;
+  if (!local) return openEverywhere('declarations', target);
+  if (local.line === target.range.startLineNumber && local.column === target.range.startColumn) {
+    return showLocationPicker(REFERENCE_TITLE, () => elements.editor.localReferences(tab.path, local));
+  }
+  return jumpToLocation({ path: tab.path, kind: tab.kind, line: local.line, column: local.column });
 }
 
 const MAX_JUMP_HISTORY = 100;
@@ -369,19 +424,11 @@ function openMethodOutline() {
   return showLocationPicker('方法大纲', () => elements.editor.methodOutline(state.currentFilePath));
 }
 
-let methodJumpRequest = 0;
 async function jumpToAdjacentMethod(previous) {
-  if (workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.unicodePreviewOpen) return;
+  if (navigationBlocked() || state.unicodePreviewOpen) return;
   const origin = currentLocation();
   if (!origin) return;
-  const request = ++methodJumpRequest;
-  const documentId = state.documentSessionId;
-  const model = elements.editor.model;
-  const version = model.getVersionId();
-  const current = () => request === methodJumpRequest && documentId === state.documentSessionId &&
-    model === elements.editor.model && !model.isDisposed() && version === model.getVersionId() &&
-    !workspaceOverlayOpen() && !state.currentTask && !state.taskStarting && !state.unicodePreviewOpen &&
-    sameLocation(origin, currentLocation());
+  const current = beginSymbolJump(origin);
   try {
     const { files } = await elements.editor.methodOutline(origin.path);
     if (!current()) return;
@@ -414,7 +461,6 @@ function pickJavaTemplate(postfix) {
 
 document.getElementById('surroundCodeBtn').addEventListener('click', () => pickJavaTemplate(false));
 document.getElementById('postfixBtn').addEventListener('click', () => pickJavaTemplate(true));
-document.getElementById('renameSymbolBtn').addEventListener('click', () => elements.editor.renameSymbol());
 document.getElementById('methodOutlineBtn').addEventListener('click', openMethodOutline);
 document.getElementById('saveAllBtn').addEventListener('click', () => saveAllFiles());
 document.getElementById('lastEditBtn').addEventListener('click', returnToLastEdit);
@@ -440,6 +486,14 @@ function ideaWorkspaceAction(event) {
     return () => quickOpen('', '', true);
   }
   if (!ideaTextFocus()) return;
+  const generate = macKeymap ? event.metaKey && !event.ctrlKey && !event.altKey && event.code === 'KeyN'
+    : !mod && event.altKey && event.code === 'Insert';
+  if (generate && !event.shiftKey && !event.repeat && !document.getElementById('generateMembersBtn').disabled) {
+    return () => document.getElementById('generateMembersBtn').click();
+  }
+  if (!mod && !event.altKey && event.shiftKey && event.code === 'F6' && !elements.editor.canRename()) {
+    return () => document.getElementById('renameSymbolBtn').click();
+  }
   if (mod && event.altKey && !event.shiftKey) {
     if (event.code === 'KeyL') return formatCurrentDocument;
     if (event.code === 'KeyT') return () => pickJavaTemplate(false);
@@ -548,6 +602,7 @@ function editorTabLabels(tabs) {
 }
 
 async function revealCurrentFile(manual = true) {
+  if (manual) setEditorFocusMode(false);
   const path = state.currentFilePath;
   const session = state.projectSessionId;
   const documentId = state.documentSessionId;
@@ -623,6 +678,7 @@ function saveReadingOptions() {
 }
 function applyEditorKeymap() {
   elements.editor.setIdeaKeymap(ideaKeys.checked);
+  everywhereBtn.title = ideaKeys.checked ? '随处搜索（连按两次 Shift）' : '随处搜索';
   for (const button of elements.editorTabs.querySelectorAll('.editor-tab-close')) button.title = closeTabTitle();
   const openKey = macKeymap ? '⌘⇧O' : 'Ctrl+Shift+N';
   document.getElementById('openFilePickerBtn').title = ideaKeys.checked
@@ -636,6 +692,24 @@ ideaKeys.addEventListener('change', () => {
 });
 wrapControl.addEventListener('change', saveReadingOptions);
 sizeControl.addEventListener('change', saveReadingOptions);
+// 使用已有字号档位，避免 Electron 整个工作台跟随编辑区缩放。
+const ZOOM_WHEEL_INTERVAL_MS = 90;
+let lastCodeZoom = -Infinity;
+function zoomCode(event) {
+  if (!(event.ctrlKey || (macKeymap && event.metaKey)) || event.altKey || event.shiftKey ||
+      !event.deltaY || !activeTab() || workspaceOverlayOpen()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.timeStamp - lastCodeZoom < ZOOM_WHEEL_INTERVAL_MS) return;
+  lastCodeZoom = event.timeStamp;
+  const index = sizeControl.selectedIndex - Math.sign(event.deltaY);
+  if (index < 0 || index >= CODE_FONT_SIZES.length) return;
+  sizeControl.selectedIndex = index;
+  saveReadingOptions();
+}
+for (const id of ['editor', 'unicodePreview']) {
+  document.getElementById(id).addEventListener('wheel', zoomCode, { capture: true, passive: false });
+}
 document.getElementById('followEditorFile').addEventListener('change', () => {
   saveReadingOptions();
   if (elements.followEditorFile.checked) void revealCurrentFile(false);
@@ -666,30 +740,47 @@ document.addEventListener('keydown', event => {
   }
 }, true);
 
-function quickOpen(initialQuery = '', folder = '', classesOnly = false) {
-  return showLocationPicker(classesOnly ? CLASS_PICKER_TITLE : '快速打开', async () => {
-    const tree = state.currentTree;
-    if (tree && tree === indexedTree) return fileIndex;
-    const index = await api('/api/projects/' + state.currentProject.id + '/files/index');
-    for (const row of index.files) {
-      if (isJavaSourceFile(row.path)) {
-        const name = row.path.slice(row.path.lastIndexOf('/') + 1, -JAVA_FILE_EXTENSION.length);
-        row.initials = name.replace(/[^A-Z]/g, '').toLowerCase();
+// 快速打开与随处搜索共用同一棵文件树的请求，避免连续开关弹窗时重复遍历归档。
+function loadProjectFileIndex() {
+  const tree = state.currentTree;
+  if (tree && tree === indexedTree) return fileIndex;
+  const pending = readProjectFileIndex();
+  if (tree) {
+    indexedTree = tree;
+    fileIndex = pending;
+    pending.catch(() => {
+      if (fileIndex === pending) {
+        indexedTree = null;
+        fileIndex = null;
       }
-      const nestedSource = row.path.startsWith('sources/nested-jars/');
-      const nestedXml = row.path.startsWith(NESTED_XML_PATH_PREFIX);
-      row.label = (nestedSource || nestedXml ? '子包' : '主包') + ' · ' + row.path;
+    });
+  }
+  return pending;
+}
+
+async function readProjectFileIndex() {
+  const index = await api('/api/projects/' + state.currentProject.id + '/files/index');
+  for (const row of index.files) {
+    if (isJavaSourceFile(row.path)) {
+      const name = row.path.slice(row.path.lastIndexOf('/') + 1, -JAVA_FILE_EXTENSION.length);
+      row.initials = name.replace(/[^A-Z]/g, '').toLowerCase();
     }
-    if (tree && tree === state.currentTree) {
-      indexedTree = tree;
-      fileIndex = index;
-    }
-    return index;
-  }, async row => {
-    if (await jumpToLocation(row) && !workspaceOverlayOpen()) {
-      (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
-    }
-  }, initialQuery, folder);
+    const nestedSource = row.path.startsWith('sources/nested-jars/');
+    const nestedXml = row.path.startsWith(NESTED_XML_PATH_PREFIX);
+    row.label = (nestedSource || nestedXml ? '子包' : '主包') + ' · ' + row.path;
+  }
+  return index;
+}
+
+async function openPickerLocation(row) {
+  if (await jumpToLocation(row) && !workspaceOverlayOpen()) {
+    (state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor).focus();
+  }
+}
+
+function quickOpen(initialQuery = '', folder = '', classesOnly = false) {
+  return showLocationPicker(classesOnly ? CLASS_PICKER_TITLE : '快速打开',
+    loadProjectFileIndex, openPickerLocation, initialQuery, folder);
 }
 
 async function activateOpenTab(tab, editDraft = false) {
@@ -759,12 +850,14 @@ document.getElementById('recentTabsBtn').addEventListener('click', () => {
 async function acceptLocation() {
   const row = visibleRows[pickerList.selectedIndex];
   if (!row) return;
+  const accept = openPickerRow;
   picker.close();
-  await openPickerRow(row);
+  await accept(row);
 }
 
 picker.addEventListener('close', () => {
   if (picker.open) return;
+  clearEverywhere();
   openPickerRow = jumpToLocation;
   pickerRows = [];
   visibleRows = [];
@@ -780,10 +873,19 @@ picker.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter' && (event.target === pickerQuery || event.target === pickerList)) {
     event.preventDefault();
+    if (event.shiftKey && pickerQuery.dataset.mode === 'changes') {
+      const row = visibleRows[pickerList.selectedIndex];
+      if (row && row.path === state.currentFilePath) {
+        picker.close();
+        showFileChanges(row.line);
+      }
+      return;
+    }
     void acceptLocation();
   } else if (event.target === pickerQuery && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
     event.preventDefault();
     pickerList.selectedIndex = Math.min(visibleRows.length - 1, Math.max(0, pickerList.selectedIndex + (event.key === 'ArrowDown' ? 1 : -1)));
+    if (everywhere) updateEverywherePreview();
   }
 });
 document.getElementById('openFilePickerBtn').addEventListener('click', () => quickOpen());

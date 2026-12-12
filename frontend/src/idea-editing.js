@@ -5,6 +5,7 @@ import { getStandardTokenTypeAtPosition } from 'monaco-editor/esm/vs/editor/comm
 import { SnippetController2 } from 'monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetController2.js';
 import { SnippetParser } from 'monaco-editor/esm/vs/editor/contrib/snippet/browser/snippetParser.js';
 import { MessageController } from 'monaco-editor/esm/vs/editor/contrib/message/browser/messageController.js';
+import { ClickLinkGesture } from 'monaco-editor/esm/vs/editor/contrib/gotoSymbol/browser/link/clickLinkGesture.js';
 import { SuggestController } from 'monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js';
 import 'monaco-editor/esm/vs/editor/contrib/bracketMatching/browser/bracketMatching.js';
 import 'monaco-editor/esm/vs/editor/contrib/clipboard/browser/clipboard.js';
@@ -13,6 +14,7 @@ import 'monaco-editor/esm/vs/editor/contrib/comment/browser/comment.js';
 import 'monaco-editor/esm/vs/editor/contrib/contextmenu/browser/contextmenu.js';
 import 'monaco-editor/esm/vs/editor/contrib/cursorUndo/browser/cursorUndo.js';
 import 'monaco-editor/esm/vs/editor/contrib/folding/browser/folding.js';
+import 'monaco-editor/esm/vs/editor/contrib/gotoError/browser/gotoError.js';
 import 'monaco-editor/esm/vs/editor/contrib/inlineCompletions/browser/inlineCompletions.contribution.js';
 import 'monaco-editor/esm/vs/editor/contrib/linesOperations/browser/linesOperations.js';
 import 'monaco-editor/esm/vs/editor/contrib/multicursor/browser/multicursor.js';
@@ -30,6 +32,12 @@ const TEMPLATE_CONTEXT = 'jarpatchJavaTemplate';
 const POSTFIX_CONTEXT = 'jarpatchJavaPostfix';
 const TOKEN_CODE = 0; // Monaco StandardTokenType.Other
 const TOKEN_STRING = 2; // Monaco StandardTokenType.String
+const JAVA_IDENTIFIER = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
+
+export function validLocalName(name) {
+  return JAVA_IDENTIFIER.test(name) && name !== '_' && name !== 'null' && !java.keywords.includes(name);
+}
+
 const POSTFIX_TEMPLATES = new Map([
   ['sout', ['打印到标准输出', value => 'System.out.println(' + value + ');$0']],
   ['serr', ['打印到标准错误', value => 'System.err.println(' + value + ');$0']],
@@ -94,12 +102,31 @@ function registerIdeaKeys(editor) {
     [mod | (isMacintosh ? key.KeyL : key.KeyG), 'editor.action.gotoLine'],
     [mod | key.KeyB, 'editor.action.revealDefinition', focus + ' && editorHasDefinitionProvider'],
     [shift | key.F6, 'editor.action.rename', writable + ' && editorHasRenameProvider'],
+    [key.F2, 'editor.action.marker.next'],
+    [shift | key.F2, 'editor.action.marker.prev'],
     [isMacintosh ? key.F1 : mod | key.KeyQ, 'editor.action.showHover'],
     [mod | key.KeyP, 'editor.action.triggerParameterHints', focus + ' && editorHasSignatureHelpProvider'],
     [alt | key.Enter, 'editor.action.quickFix', writable + ' && editorHasCodeActionsProvider']
   ];
   const rules = monaco.editor.addKeybindingRules(bindings.map(([keybinding, command, when = focus]) =>
     ({ keybinding, command, when })));
+  editor.addAction({
+    id: 'jarpatch.toggleCase',
+    label: '切换大小写',
+    precondition: IDEA_CONTEXT + ' && !editorReadonly',
+    keybindingContext: 'editorTextFocus',
+    keybindings: [mod | shift | key.KeyU],
+    run: () => {
+      const model = editor.getModel();
+      if (!model) return;
+      const uppercase = editor.getSelections().some(selection => {
+        const text = selection.isEmpty() ? editor.getConfiguredWordAtPosition(selection.getPosition())?.word
+          : model.getValueInRange(selection);
+        return text && text !== text.toLocaleUpperCase();
+      });
+      return editor.getAction(uppercase ? 'editor.action.transformToUppercase' : 'editor.action.transformToLowercase').run();
+    }
+  });
   editor.onDidDispose(() => rules.dispose());
   return enabled;
 }
@@ -116,6 +143,72 @@ export function registerMethodNavigation(editor, navigate) {
       run: () => navigate(previous)
     });
   }
+}
+
+// 只在明确触发跳转时检索项目。悬停只做当前行的标识符和词法检查。
+function javaDeclarationTarget(model, position) {
+  if (!model || model.getLanguageId() !== 'java' || !position) return null;
+  const word = model.getWordAtPosition(position);
+  if (!word) return null;
+  const name = word.word.replace(/^@/, '');
+  if (!validLocalName(name)) return null;
+  const lineNumber = position.lineNumber;
+  const column = word.endColumn - name.length;
+  const range = new monaco.Range(lineNumber, column, lineNumber, word.endColumn);
+  if (getStandardTokenTypeAtPosition(model, range.getStartPosition()) !== TOKEN_CODE) return null;
+  const text = model.getLineContent(lineNumber);
+  const before = text.slice(0, column - 1);
+  const construction = /\bnew\s+(?:[$\w.]+\.)?$/u.test(before);
+  const call = !construction && (/^\s*\(/.test(text.slice(word.endColumn - 1)) || /::\s*$/.test(before));
+  return { name, range, call, construction };
+}
+
+export function registerDeclarationNavigation(facade, lookup) {
+  const { editor } = facade;
+  const action = editor.addAction({
+    id: 'jarpatch.findDeclaration',
+    label: '查找 Java 声明（本地）',
+    precondition: 'editorLangId == java',
+    keybindings: [mod | key.KeyB],
+    keybindingContext: IDEA_CONTEXT + ' && editorTextFocus && !editorHasDefinitionProvider',
+    contextMenuGroupId: 'navigation',
+    contextMenuOrder: 1.2,
+    run: () => {
+      const target = javaDeclarationTarget(editor.getModel(), editor.getPosition());
+      if (target) lookup(target);
+      else MessageController.get(editor).showMessage('请把光标放在 Java 标识符上', editor.getPosition());
+    }
+  });
+  const gesture = new ClickLinkGesture(editor);
+  const underline = editor.createDecorationsCollection();
+  const clear = () => underline.clear();
+  function targetAt(mouse, keyboard) {
+    if (!facade.ideaKeymap.get() || facade.hidden) return null;
+    if (facade.languageClient.serverCapabilities?.definitionProvider &&
+        facade.languageClient.isManagedDocumentModel(facade.model)) return null;
+    if (!(mouse.hasTriggerModifier || keyboard?.keyCodeIsTriggerKey) || mouse.hasSideBySideModifier ||
+        !mouse.isNoneOrSingleMouseDown || mouse.target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT ||
+        mouse.target.detail?.injectedText) return null;
+    return javaDeclarationTarget(editor.getModel(), mouse.target.position);
+  }
+  gesture.onMouseMoveOrRelevantKeyDown(([mouse, keyboard]) => {
+    const target = targetAt(mouse, keyboard);
+    if (!target) return clear();
+    if (underline.getRange(0)?.equalsRange(target.range)) return;
+    underline.set([{ range: target.range, options: { inlineClassName: 'java-declaration-link' } }]);
+  });
+  gesture.onCancel(clear);
+  editor.onMouseLeave(clear);
+  editor.onDidBlurEditorText(clear);
+  gesture.onExecute(mouse => {
+    clear();
+    const target = mouse.isLeftClick && targetAt(mouse);
+    if (target) lookup(target);
+  });
+  editor.onDidDispose(() => {
+    action.dispose();
+    gesture.dispose();
+  });
 }
 
 // 让 Monaco 展开选区变量，保留原代码中的 $、反斜线、嵌套缩进和模型换行。
