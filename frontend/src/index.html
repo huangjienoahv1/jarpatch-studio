@@ -564,7 +564,7 @@
                 <tr>
                   <td><kbd>Ctrl+Shift+F</kbd> / <kbd>⌘⇧F</kbd></td>
                   <td>主工作台</td>
-                  <td>聚焦项目搜索框。输入关键词并按 Enter 搜索，按 ↓ 进入结果，用 ↑ / ↓ 浏览，按 Enter 跳到命中行或展开、折叠文件。</td>
+                  <td>聚焦项目搜索框。编辑器或中文预览中选中的简短单行文字会自动填入。按 Enter 搜索，按 ↓ 进入结果，用 ↑ / ↓ 浏览，按 Enter 跳到命中行或展开、折叠文件。</td>
                 </tr>
                 <tr>
                   <td><kbd>Ctrl+F</kbd> / <kbd>Ctrl+H</kbd></td>
@@ -634,7 +634,7 @@
           <h3 id="help-import" tabindex="-1">打开 Jar/War 与历史</h3>
           <ol>
             <li>点击左侧「打开 Jar / War」（或空状态页按钮、收起态左上角 <code>+</code> 按钮），选择本地普通 JAR、Spring Boot JAR 或 WAR 文件。</li>
-            <li>程序先预解析包内的 <code>pom.xml</code> 与嵌套依赖。在「选择需要反编译的 Jar」弹窗中，可使用顶部搜索框按名称、路径或推荐原因实时筛选，通过「推荐选择 / 全选 / 清空」快速调整范围，右侧角标实时显示已选数量。</li>
+            <li>程序先预解析包内的 <code>pom.xml</code> 与嵌套依赖。在「选择需要反编译的 Jar」弹窗中，可使用顶部搜索框按名称、路径或推荐原因实时筛选，勾选「仅看已选」可核对导入清单。「全选」「清空」「恢复推荐」只作用于当前显示的结果。角标显示全部已选数量，点击「开始导入」会提交所有已选项。</li>
             <li>点击「开始导入」执行解压和 CFR 分批反编译（自动跳过 <code>module-info.class</code>）。任务进行期间可随时点击任务栏的「取消任务」。</li>
           </ol>
           <p><strong>左侧项目历史</strong>可按包名、包类型、原包路径或工作区路径筛选。点击图钉可置顶常用项目，再次点击可取消。置顶设置按本机登录账号保存。同名记录会显示来源目录，多次导入同一路径时还会显示工作区名称。管理员点击删除按钮时，弹窗提供三选操作：<strong>仅删除历史</strong>（保留磁盘工作区，后续可在「扫描孤立工作区」处理）、<strong>预览并清理工作区后删除</strong>，或取消。存在运行中任务时不能删除项目历史。</p>
@@ -647,7 +647,7 @@
             <dt>文件树（sources 与 extracted）</dt>
             <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>。在 <code>extracted</code> 展开子包可打开其中的 XML。未签名子包的 XML 保存后可直接导出主包，已签名子包的 XML 仅可查看。点击工具栏「替换子包」并选择本地 JAR，程序会定位唯一同名的子包供确认。遇到文件名不同或多个同名子包时，可从文件树点击目标子包旁的「替换」。确认替换后再导出主包。</dd>
             <dt>文件树效率工具与搜索</dt>
-            <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果按文件分组并高亮关键词。点击文件路径可折叠该组，点击行号或预览可打开对应位置。点 <code>×</code> 可清空搜索返回完整文件树。</dd>
+            <dd>文件浏览器右上角支持开启/关闭 <strong>包路径合并</strong>（默认开启，将单层目录合并为如 <code>com.example</code>）和 <strong>折叠所有目录</strong>。上方搜索框支持按文件名或内容检索，结果按文件分组并高亮关键词。点击文件路径可折叠该组。命中多个文件时，可用「全部折叠」浏览文件清单，或用「全部展开」查看命中行。点击行号或预览可打开对应位置。点 <code>×</code> 可清空搜索返回完整文件树。</dd>
             <dt>从日志跳到源码</dt>
             <dd>按 <kbd>Ctrl+P</kbd>（macOS 为 <kbd>⌘P</kbd>），输入 <code>OrderService.java:87</code> 或 <code>OrderService.java:87:12</code>，选择目标文件后回车。只输入 <code>:87</code> 可跳到当前文件的第 87 行。也可粘贴一行带源码行号的 Java 异常堆栈；如果同一源码存在于多个包，按列表中的归属路径选择。按 <kbd>Alt+←</kbd> 回到跳转前的位置。</dd>
             <dt>多文件标签栏与路径复制</dt>
@@ -705,7 +705,7 @@
           <p><strong>查看差异</strong>：点击顶部「差异」对比当前工作区与导入时的固定基线，按「源码」「资源」「class」三类汇总，支持「全部展开 / 全部折叠」及彩色状态标签。修改过 Java 文件时，请先完成编译并确认最新产物已出现在 class 清单中。</p>
           <ol>
             <li>在「逐文件补丁状态」里输入文件或归档路径，或勾选「仅看待处理」查看未保存、待编译和编译版本待确认的文件。点击文件路径可回到编辑器；从导出确认页打开文件会退出本次导出。</li>
-            <li>点击顶部「导出」，先在「导出前差异确认」中核对变更，确认无误后点击「继续导出」。</li>
+            <li>点击顶部「导出」，先在「导出前差异确认」中核对变更，确认无误后点击「继续导出」。导出成功后可在任务状态栏点击「定位导出文件」，或点击「复制路径」取得完整输出路径。</li>
             <li>如原包存在签名，在内置确认弹窗中选择签名处理策略。</li>
             <li>选择新包输出路径（保持原包的 <code>.jar</code> 或 <code>.war</code> 扩展名；禁止覆盖原包，也不可导出到工作区内部非 <code>exports</code> 目录）。</li>
             <li>导出过程先写入同目录临时文件，通过结构校验后才原子发布；完成后可在「更多 → 项目历史与校验」查看校验明细。</li>
@@ -825,6 +825,7 @@
         <ul id="patchDirectoryEntries" class="patch-directory-entries" aria-label="补丁匹配清单"></ul>
       </div>
       <form class="modal-footer" method="dialog">
+        <button class="tool-btn" type="button" data-help-target="help-patch-directory" aria-haspopup="dialog" aria-controls="helpDialog">补丁匹配说明</button>
         <button class="tool-btn" type="submit" value="cancel" autofocus>关闭</button>
         <button id="applyPatchDirectoryBtn" class="primary-action modal-primary" type="submit" value="apply" disabled>应用补丁</button>
       </form>
@@ -858,6 +859,7 @@
       </header>
       <div id="diffContent" class="diff-content"></div>
       <form class="modal-footer" method="dialog">
+        <button class="tool-btn" type="button" data-help-target="help-diff-export" aria-haspopup="dialog" aria-controls="helpDialog">差异与导出说明</button>
         <button class="tool-btn" type="submit" value="close">关闭</button>
         <button id="continueExportBtn" class="primary-action modal-primary" type="submit" value="export" hidden>继续导出</button>
       </form>
@@ -898,14 +900,16 @@
       </header>
       <div id="decompileDialogSummary" class="modal-summary"></div>
       <div class="modal-actions-row decompile-toolbar">
-        <input id="decompileFilterInput" class="modal-filter-input" type="search" placeholder="筛选 Jar 名称、路径或推荐原因...">
-        <button id="selectRecommendedBtn" class="tool-btn" type="button">推荐选择</button>
+        <input id="decompileFilterInput" class="modal-filter-input" type="search" aria-label="筛选 Jar 名称、路径或推荐原因" placeholder="筛选 Jar 名称、路径或推荐原因...">
+        <label><input id="decompileSelectedOnly" type="checkbox"> 仅看已选</label>
+        <button id="selectRecommendedBtn" class="tool-btn" type="button">恢复推荐</button>
         <button id="selectAllJarsBtn" class="tool-btn" type="button">全选</button>
         <button id="clearJarSelectionBtn" class="tool-btn" type="button">清空</button>
-        <span id="decompileSelectedBadge" class="count-badge">0</span>
+        <span id="decompileSelectedBadge" class="count-badge" role="status">已选 0 / 0</span>
       </div>
       <div id="decompileCandidateList" class="candidate-list"></div>
       <footer class="modal-footer">
+        <button class="tool-btn" type="button" data-help-target="help-import" aria-haspopup="dialog" aria-controls="helpDialog">依赖选择说明</button>
         <button id="cancelDecompileBtn" class="tool-btn" type="button">取消</button>
         <button id="confirmDecompileBtn" class="primary-action modal-primary" type="button">开始导入</button>
       </footer>
@@ -1020,6 +1024,7 @@
         </div>
       </div>
       <footer class="modal-footer">
+        <button class="tool-btn" type="button" data-help-target="help-development" aria-haspopup="dialog" aria-controls="helpDialog">开发能力配置说明</button>
         <button id="closeSettingsBtn" class="tool-btn" type="button">取消</button>
         <button id="saveJdkSettingsBtn" class="primary-action modal-primary" type="button">保存并校验</button>
       </footer>
@@ -1255,6 +1260,7 @@
       </header>
       <div id="errorGuideContent" class="error-guide-content"></div>
       <footer class="modal-footer">
+        <button class="tool-btn" type="button" data-help-target="help-troubleshoot" aria-haspopup="dialog" aria-controls="helpDialog">任务排错说明</button>
         <button id="closeErrorGuideBtn" class="primary-action modal-primary" type="button">关闭</button>
       </footer>
     </section>
@@ -1434,6 +1440,8 @@
               <div id="taskProgressFill" class="task-progress-fill"></div>
             </div>
             <button id="cancelTaskBtn" class="tool-btn task-action task-cancel" type="button" disabled hidden>取消任务</button>
+            <button id="revealExportFileBtn" class="tool-btn task-action" type="button" hidden>定位导出文件</button>
+            <button id="copyExportPathBtn" class="tool-btn task-action" type="button" hidden>复制路径</button>
             <button id="retryCompileBtn" class="tool-btn task-action" type="button" hidden>重新编译</button>
             <button id="dismissTaskBtn" class="tool-btn task-action" type="button" hidden>关闭提示</button>
           </div>

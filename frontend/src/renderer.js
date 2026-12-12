@@ -21,6 +21,8 @@ const MESSAGE_FILE_SIGNATURE_READONLY = '签名文件只支持查看，不支持
 const MESSAGE_SEARCH_KEYWORD_EMPTY = '请输入搜索关键词';
 const MESSAGE_SEARCH_SUCCESS = '搜索完成';
 const MESSAGE_SEARCH_FAILED = '搜索失败';
+const SEARCH_COLLAPSE_ALL = '全部折叠';
+const SEARCH_EXPAND_ALL = '全部展开';
 const MESSAGE_SAVE_SUCCESS = '保存完成';
 const MESSAGE_SAVE_UNCHANGED = '文件内容未变化，未写入磁盘';
 const MESSAGE_SAVE_FAILED = '保存失败';
@@ -336,7 +338,6 @@ const LOG_TIME_FORMAT_OPTIONS = {
   second: '2-digit',
   hour12: false
 };
-const MESSAGE_DECOMPILE_SELECTED_SUFFIX = '个 Jar 将被反编译';
 const MESSAGE_DECOMPILE_NO_CANDIDATE = '未发现可选择的嵌套 Jar，将只反编译主 classes';
 const MESSAGE_POM_MODULE_EMPTY = 'pom.xml 未声明 modules，已按包名前缀给出推荐项';
 const TASK_LABEL_MAP = {
@@ -373,6 +374,8 @@ const state = {
   currentTask: null,
   failedCompileProjectId: null,
   currentTaskSocket: null,
+  exportResultPath: null,
+  exportChoosing: false,
   currentTaskAbortController: null,
   currentTaskCancelRequested: false,
   jdkSettings: null,
@@ -505,6 +508,8 @@ const elements = {
   taskProgressFill: document.getElementById('taskProgressFill'),
   cancelTaskBtn: document.getElementById('cancelTaskBtn'),
   retryCompileBtn: document.getElementById('retryCompileBtn'),
+  revealExportFileBtn: document.getElementById('revealExportFileBtn'),
+  copyExportPathBtn: document.getElementById('copyExportPathBtn'),
   dismissTaskBtn: document.getElementById('dismissTaskBtn'),
   contentGrid: document.getElementById('contentGrid'),
   treeResizeHandle: document.getElementById('treeResizeHandle'),
@@ -573,6 +578,7 @@ const elements = {
   notificationArea: document.getElementById('notificationArea'),
   decompileDialog: document.getElementById('decompileDialog'),
   decompileFilterInput: document.getElementById('decompileFilterInput'),
+  decompileSelectedOnly: document.getElementById('decompileSelectedOnly'),
   decompileSelectedBadge: document.getElementById('decompileSelectedBadge'),
   diffDialog: document.getElementById('diffDialog'),
   diffExpandAllBtn: document.getElementById('diffExpandAllBtn'),
@@ -690,6 +696,9 @@ function hasDrafts() {
 }
 
 function releaseInactiveTabs() {
+  if (state.exportResultPath) {
+    updateTaskPanel(MESSAGE_TASK_IDLE, MESSAGE_TASK_IDLE_DETAIL, false, TASK_STATE_IDLE, TASK_PROGRESS_MIN);
+  }
   closeEditorMenus();
   resetJumpHistory();
   stopFileBaseline();
@@ -1547,6 +1556,7 @@ function parseTaskProgress(message) {
  * @param progress 进度百分比（0-100），传入 null 时保持当前进度条
  */
 function updateTaskPanel(title, detail, active, barState = null, progress = null) {
+  setExportResultPath(null);
   elements.taskStatusText.textContent = title;
   updateTaskDetail(detail);
   elements.cancelTaskBtn.hidden = !active;
@@ -3167,12 +3177,28 @@ function highlightSearchPreview(preview, keyword) {
 }
 
 function showSearchMessage(message) {
-  const status = document.createElement('div');
-  status.className = 'search-results-header';
+  const header = document.createElement('div');
+  header.className = 'search-results-header';
+  const status = document.createElement('span');
   status.setAttribute('role', 'status');
   status.textContent = message;
-  elements.searchResults.replaceChildren(status);
+  header.appendChild(status);
+  elements.searchResults.replaceChildren(header);
   updateSearchClearButton();
+  return header;
+}
+
+function addSearchGroupToggle(header) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'tool-btn search-group-toggle';
+  button.textContent = SEARCH_COLLAPSE_ALL;
+  button.addEventListener('click', () => {
+    const expand = !elements.searchResults.querySelector('details[open]');
+    for (const group of elements.searchResults.querySelectorAll('details')) group.open = expand;
+    button.textContent = expand ? SEARCH_COLLAPSE_ALL : SEARCH_EXPAND_ALL;
+  });
+  header.appendChild(button);
 }
 
 function renderSearchResults(results) {
@@ -3185,7 +3211,8 @@ function renderSearchResults(results) {
     if (!groups.has(result.path)) groups.set(result.path, []);
     groups.get(result.path).push(result);
   }
-  showSearchMessage(`显示 ${groups.size} 个文件中的 ${results.length} 条结果`);
+  const header = showSearchMessage(`显示 ${groups.size} 个文件中的 ${results.length} 条结果`);
+  if (groups.size > 1) addSearchGroupToggle(header);
   for (const [path, hits] of groups) {
     const group = document.createElement('details');
     group.className = 'search-file';
@@ -3645,10 +3672,16 @@ async function triggerAiInlineCompletion() {
 }
 
 async function importArchive() {
+  const session = state.projectSessionId;
+  const userId = window.jarPatchAuth.getCurrentUser()?.id;
+  const isCurrent = () => userId && session === state.projectSessionId && window.jarPatchAuth.getCurrentUser()?.id === userId;
+  if (!isCurrent()) return;
   if (!(await confirmDiscardUnsavedChanges())) {
     return;
   }
+  if (!isCurrent()) return;
   const filePath = await window.jarPatch.openArchive();
+  if (!isCurrent()) return;
   if (!filePath) {
     notify(MESSAGE_OPEN_CANCELED, NOTICE_TYPE_INFO);
     return;
@@ -3659,7 +3692,9 @@ async function importArchive() {
       method: 'POST',
       body: JSON.stringify({ filePath })
     });
+    if (!isCurrent()) return;
     const selectedNestedJars = await openDecompileDialog(inspection);
+    if (!isCurrent()) return;
     if (!selectedNestedJars) {
       notify(MESSAGE_IMPORT_SELECTION_CANCELED, NOTICE_TYPE_INFO);
       return;
@@ -3679,17 +3714,25 @@ async function importArchive() {
 }
 
 function openDecompileDialog(inspection) {
+  if (state.currentInspection) {
+    throw new Error('已有导入范围正在确认，请先完成当前选择');
+  }
   state.currentInspection = cloneInspection(inspection);
+  const previousFocus = document.activeElement;
   elements.decompileFilterInput.value = '';
+  elements.decompileSelectedOnly.checked = false;
   renderDecompileDialog();
   elements.decompileDialog.classList.add('open');
   elements.decompileDialog.setAttribute('aria-hidden', 'false');
+  (inspection.candidates?.length ? elements.decompileFilterInput : elements.confirmDecompileBtn).focus();
   return new Promise((resolve) => {
     const cleanup = () => {
       elements.confirmDecompileBtn.removeEventListener('click', confirmHandler);
       elements.cancelDecompileBtn.removeEventListener('click', cancelHandler);
       elements.decompileDialog.classList.remove('open');
       elements.decompileDialog.setAttribute('aria-hidden', 'true');
+      state.currentInspection = null;
+      if (previousFocus?.isConnected && window.jarPatchAuth.getCurrentUser()) previousFocus.focus();
     };
     const confirmHandler = () => {
       const selected = state.currentInspection.candidates
@@ -3710,46 +3753,52 @@ function openDecompileDialog(inspection) {
 function cloneInspection(inspection) {
   return {
     ...inspection,
-    candidates: (inspection.candidates || []).map((candidate) => ({ ...candidate }))
+    candidates: (inspection.candidates || []).map((candidate) => ({ ...candidate, recommended: Boolean(candidate.selected) }))
   };
+}
+
+function visibleJarCandidates(candidates) {
+  const normalize = text => String(text || '').toLowerCase().replaceAll('\\', '/');
+  const keyword = normalize(elements.decompileFilterInput.value.trim());
+  return candidates.filter(candidate =>
+    (!elements.decompileSelectedOnly.checked || candidate.selected) &&
+    (!keyword || [candidate.name, candidate.path, candidate.reason].some(value => normalize(value).includes(keyword))));
+}
+
+function updateJarSelectionControls(candidates, visible) {
+  const filtered = Boolean(elements.decompileFilterInput.value.trim()) || elements.decompileSelectedOnly.checked;
+  const totalSelected = candidates.filter(candidate => candidate.selected).length;
+  const visibleSelected = visible.filter(candidate => candidate.selected).length;
+  elements.decompileSelectedBadge.textContent = '已选 ' + totalSelected + ' / ' + candidates.length +
+    (filtered ? ' · 当前显示 ' + visible.length : '');
+  elements.selectAllJarsBtn.textContent = filtered ? '全选结果' : '全选';
+  elements.clearJarSelectionBtn.textContent = filtered ? '清空结果' : '清空';
+  elements.selectRecommendedBtn.textContent = filtered ? '恢复结果推荐' : '恢复推荐';
+  elements.selectAllJarsBtn.disabled = visibleSelected === visible.length;
+  elements.clearJarSelectionBtn.disabled = visibleSelected === 0;
+  elements.selectRecommendedBtn.disabled = !visible.some(candidate => Boolean(candidate.selected) !== candidate.recommended);
 }
 
 function renderDecompileDialog() {
   const inspection = state.currentInspection;
-  if (!inspection) {
-    return;
-  }
-  const candidates = inspection.candidates || [];
-  const selectedCount = candidates.filter((candidate) => candidate.selected).length;
-  const keyword = elements.decompileFilterInput.value.trim().toLowerCase();
-  elements.decompileDialogMeta.textContent = `${inspection.packageType} · ${inspection.filePath}`;
+  if (!inspection) return;
+  const candidates = inspection.candidates;
+  const visible = visibleJarCandidates(candidates);
+  updateJarSelectionControls(candidates, visible);
+  elements.decompileDialogMeta.textContent = inspection.packageType + ' · ' + inspection.filePath;
   elements.decompileDialogSummary.textContent = candidates.length
-    ? `pom.xml 模块：${renderPomModuleSummary(inspection.pomModules)}；当前已选择 ${selectedCount} ${MESSAGE_DECOMPILE_SELECTED_SUFFIX}`
+    ? 'pom.xml 模块：' + renderPomModuleSummary(inspection.pomModules)
     : MESSAGE_DECOMPILE_NO_CANDIDATE;
-  elements.decompileSelectedBadge.textContent = `${selectedCount} / ${candidates.length}`;
-  elements.decompileCandidateList.innerHTML = '';
-  if (!candidates.length) {
-    elements.decompileCandidateList.innerHTML = `<div class="empty">${MESSAGE_DECOMPILE_NO_CANDIDATE}</div>`;
+  if (!visible.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = !candidates.length ? MESSAGE_DECOMPILE_NO_CANDIDATE : MESSAGE_CANDIDATE_FILTER_EMPTY;
+    elements.decompileCandidateList.replaceChildren(empty);
     return;
   }
-  const matched = [];
-  candidates.forEach((candidate, index) => {
-    if (!keyword) {
-      matched.push({ candidate, index });
-      return;
-    }
-    const haystack = `${candidate.name || ''} ${candidate.path || ''} ${candidate.reason || ''}`.toLowerCase();
-    if (haystack.includes(keyword)) {
-      matched.push({ candidate, index });
-    }
-  });
-  if (!matched.length) {
-    elements.decompileCandidateList.innerHTML = `<div class="empty">${MESSAGE_CANDIDATE_FILTER_EMPTY}</div>`;
-    return;
-  }
-  matched.forEach(({ candidate, index }) => {
-    elements.decompileCandidateList.appendChild(renderCandidateItem(candidate, index));
-  });
+  const fragment = document.createDocumentFragment();
+  visible.forEach(candidate => fragment.appendChild(renderCandidateItem(candidate)));
+  elements.decompileCandidateList.replaceChildren(fragment);
 }
 
 function renderPomModuleSummary(modules) {
@@ -3759,7 +3808,7 @@ function renderPomModuleSummary(modules) {
   return modules.slice(0, 8).join('、') + (modules.length > 8 ? ` 等 ${modules.length} 个` : '');
 }
 
-function renderCandidateItem(candidate, index) {
+function renderCandidateItem(candidate) {
   const item = document.createElement('label');
   item.className = 'candidate-item';
   item.innerHTML = `
@@ -3773,29 +3822,30 @@ function renderCandidateItem(candidate, index) {
   `;
   const checkbox = item.querySelector('input');
   checkbox.addEventListener('change', () => {
-    state.currentInspection.candidates[index].selected = checkbox.checked;
-    renderDecompileDialog();
+    candidate.selected = checkbox.checked;
+    const candidates = state.currentInspection.candidates;
+    if (elements.decompileSelectedOnly.checked && !candidate.selected) {
+      const neighbor = item.nextElementSibling || item.previousElementSibling;
+      const focusTarget = neighbor?.querySelector('input') || elements.decompileSelectedOnly;
+      item.remove();
+      if (!neighbor) {
+        renderDecompileDialog();
+        focusTarget.focus();
+        return;
+      }
+      focusTarget.focus();
+    }
+    updateJarSelectionControls(candidates, visibleJarCandidates(candidates));
   });
   return item;
 }
 
-function selectRecommendedCandidates() {
-  if (!state.currentInspection) {
-    return;
+function changeVisibleJarSelection(selection) {
+  if (!state.currentInspection) return;
+  const visible = visibleJarCandidates(state.currentInspection.candidates);
+  for (const candidate of visible) {
+    candidate.selected = selection === 'recommended' ? candidate.recommended : selection;
   }
-  state.currentInspection.candidates.forEach((candidate) => {
-    candidate.selected = candidate.reason !== '等待手动选择';
-  });
-  renderDecompileDialog();
-}
-
-function setAllCandidatesSelected(selected) {
-  if (!state.currentInspection) {
-    return;
-  }
-  state.currentInspection.candidates.forEach((candidate) => {
-    candidate.selected = selected;
-  });
   renderDecompileDialog();
 }
 
@@ -4466,64 +4516,90 @@ async function openDiffDialog(forExport = false) {
   });
 }
 
-async function exportProject() {
-  if (!state.currentProject) {
-    return;
-  }
-  if (hasDrafts()) {
-    notify(MESSAGE_UNSAVED_CHANGES_BLOCK_ACTION, NOTICE_TYPE_INFO);
-    return;
-  }
-  const projectSessionId = state.projectSessionId;
-  const confirmed = await openDiffDialog(true);
-  if (!confirmed || projectSessionId !== state.projectSessionId) {
-    return;
-  }
-  if (hasDrafts()) {
-    notify(MESSAGE_UNSAVED_CHANGES_BLOCK_ACTION, NOTICE_TYPE_INFO);
-    return;
-  }
-  const signaturePolicy = await window.jarPatchDialogs.confirm({
-    title: '选择导出签名处理策略',
-    message: MESSAGE_SIGNATURE_POLICY_CONFIRM,
-    tone: window.jarPatchDialogs.TONE_WARN,
-    cancelValue: null,
-    actions: [
-      { value: null, label: '取消导出', variant: window.jarPatchDialogs.VARIANT_SECONDARY },
-      { value: SIGNATURE_POLICY_PRESERVE, label: '保留原签名继续', variant: window.jarPatchDialogs.VARIANT_SECONDARY },
-      { value: SIGNATURE_POLICY_REMOVE, label: '移除失效签名并导出', variant: window.jarPatchDialogs.VARIANT_PRIMARY }
-    ]
-  });
-  if (!signaturePolicy) {
-    notify(MESSAGE_EXPORT_CANCELED, NOTICE_TYPE_INFO);
-    return;
-  }
-  const settings = state.projectSettings || await api(`/api/projects/${state.currentProject.id}/settings`);
-  state.projectSettings = settings;
-  const defaultName = state.currentProject.name.replace(/(\.jar|\.war)$/i, '-patched$1');
-  const defaultPath = settings.defaultExportDirectory
-    ? `${settings.defaultExportDirectory.replace(/[\\/]$/, '')}/${defaultName}`
-    : defaultName;
-  const outputPath = await window.jarPatch.saveArchive(defaultPath);
-  if (!outputPath) {
-    notify(MESSAGE_EXPORT_CANCELED, NOTICE_TYPE_INFO);
-    return;
-  }
+function setExportResultPath(filePath) {
+  state.exportResultPath = filePath;
+  elements.revealExportFileBtn.hidden = !filePath;
+  elements.copyExportPathBtn.hidden = !filePath;
+  elements.revealExportFileBtn.title = filePath || '';
+  elements.copyExportPathBtn.title = filePath || '';
+}
+
+async function handleExportResult(copyPath) {
+  const filePath = state.exportResultPath;
+  const session = state.projectSessionId;
+  if (!filePath) return;
+  const current = () => session === state.projectSessionId && filePath === state.exportResultPath;
   try {
-    const result = await executeTaskOperation(TASK_TYPE_EXPORT, state.currentProject.id, `开始导出修改后的包: ${outputPath}`, (task, signal) => api(`/api/projects/${state.currentProject.id}/export`, {
-      method: 'POST',
-      signal,
-      body: JSON.stringify({
-        outputPath,
-        taskId: task.id,
-        signaturePolicy
-      })
-    }));
-    if (result) {
-      notify(`${MESSAGE_EXPORT_SUCCESS}：${result.outputPath}`, NOTICE_TYPE_SUCCESS);
+    if (copyPath) {
+      await navigator.clipboard.writeText(filePath);
+      if (current()) notify('已复制导出文件路径', NOTICE_TYPE_SUCCESS);
+    } else {
+      await window.jarPatch.revealExportFile(filePath);
     }
   } catch (error) {
-    notify(`${MESSAGE_EXPORT_FAILED}：${error.message}`, NOTICE_TYPE_ERROR);
+    if (current()) notify((copyPath ? '复制路径失败：' : '定位导出文件失败：') + error.message, NOTICE_TYPE_ERROR);
+  }
+}
+
+async function exportProject() {
+  const project = state.currentProject;
+  if (!project || state.exportChoosing || state.currentTask || state.taskStarting) return;
+  const session = state.projectSessionId;
+  const canContinue = () => {
+    if (session !== state.projectSessionId || state.currentTask || state.taskStarting) return false;
+    if (hasDrafts()) {
+      notify(MESSAGE_UNSAVED_CHANGES_BLOCK_ACTION, NOTICE_TYPE_INFO);
+      return false;
+    }
+    return true;
+  };
+  if (!canContinue()) return;
+  state.exportChoosing = true;
+  try {
+    if (!await openDiffDialog(true) || !canContinue()) return;
+    const signaturePolicy = await window.jarPatchDialogs.confirm({
+      title: '选择导出签名处理策略',
+      message: MESSAGE_SIGNATURE_POLICY_CONFIRM,
+      tone: window.jarPatchDialogs.TONE_WARN,
+      cancelValue: null,
+      actions: [
+        { value: null, label: '取消导出', variant: window.jarPatchDialogs.VARIANT_SECONDARY },
+        { value: SIGNATURE_POLICY_PRESERVE, label: '保留原签名继续', variant: window.jarPatchDialogs.VARIANT_SECONDARY },
+        { value: SIGNATURE_POLICY_REMOVE, label: '移除失效签名并导出', variant: window.jarPatchDialogs.VARIANT_PRIMARY }
+      ]
+    });
+    if (!canContinue()) return;
+    if (!signaturePolicy) {
+      notify(MESSAGE_EXPORT_CANCELED, NOTICE_TYPE_INFO);
+      return;
+    }
+    const settings = state.projectSettings || await api('/api/projects/' + project.id + '/settings');
+    if (!canContinue()) return;
+    const defaultName = project.name.replace(/(\.jar|\.war)$/i, '-patched$1');
+    const defaultPath = settings.defaultExportDirectory
+      ? settings.defaultExportDirectory.replace(/[\\/]$/, '') + '/' + defaultName
+      : defaultName;
+    const outputPath = await window.jarPatch.saveArchive(defaultPath);
+    if (outputPath) setExportResultPath(null);
+    if (!canContinue()) return;
+    if (!outputPath) {
+      notify(MESSAGE_EXPORT_CANCELED, NOTICE_TYPE_INFO);
+      return;
+    }
+    const result = await executeTaskOperation(TASK_TYPE_EXPORT, project.id, '开始导出修改后的包：' + outputPath,
+      (task, signal) => api('/api/projects/' + project.id + '/export', {
+        method: 'POST', signal,
+        body: JSON.stringify({ outputPath, taskId: task.id, signaturePolicy })
+      }));
+    if (session === state.projectSessionId && result?.outputPath) {
+      setExportResultPath(result.outputPath);
+      updateTaskDetail(result.outputPath);
+      notify(MESSAGE_EXPORT_SUCCESS + '：' + result.outputPath, NOTICE_TYPE_SUCCESS);
+    }
+  } catch (error) {
+    if (session === state.projectSessionId) notify(MESSAGE_EXPORT_FAILED + '：' + error.message, NOTICE_TYPE_ERROR);
+  } finally {
+    state.exportChoosing = false;
   }
 }
 
@@ -4749,6 +4825,8 @@ function closeModalById(modalId) {
  * 退出登录或会话失效时，收起所有已打开的工作台非阻塞弹窗。
  */
 function closeAllWorkbenchOverlays() {
+  if (elements.helpDialog.open) elements.helpDialog.close();
+  if (state.currentInspection) elements.cancelDecompileBtn.click();
   setMoreToolsOpen(false);
   closeSettingsDialog();
   closeProjectSettingsDialog();
@@ -4933,6 +5011,7 @@ elements.searchInput.addEventListener('input', () => {
   }
 });
 elements.decompileFilterInput.addEventListener('input', renderDecompileDialog);
+elements.decompileSelectedOnly.addEventListener('change', renderDecompileDialog);
 elements.diffExpandAllBtn.addEventListener('click', () => {
   elements.diffContent.querySelectorAll('details.diff-item').forEach((item) => {
     item.open = true;
@@ -4995,6 +5074,8 @@ elements.compileBtn.addEventListener('click', compileProject);
 elements.patchDirectoryBtn.addEventListener('click', importPatchDirectory);
 elements.replaceNestedArchiveBtn.addEventListener('click', () => void replaceNestedArchive());
 elements.exportBtn.addEventListener('click', exportProject);
+elements.revealExportFileBtn.addEventListener('click', () => handleExportResult(false));
+elements.copyExportPathBtn.addEventListener('click', () => handleExportResult(true));
 elements.settingsBtn.addEventListener('click', openSettingsDialog);
 elements.projectSettingsBtn.addEventListener('click', openProjectSettingsDialog);
 elements.projectHistoryBtn.addEventListener('click', openProjectHistoryDialog);
@@ -5151,27 +5232,20 @@ function filterHelpManual(rawKeyword) {
 }
 
 /**
- * 打开离线帮助手册弹窗并重置筛选与阅读位置。
+ * 打开离线帮助手册，清空筛选并定位到指定章节。
  *
  * @author 黄杰
+ * @param {string} [sectionId] 帮助章节标题 ID
  * @returns {void}
  */
-function openHelpDialog() {
+function openHelpDialog(sectionId) {
   elements.helpSearchInput.value = '';
-  filterHelpManual('');
   elements.helpDialog.showModal();
-  elements.helpContent.scrollTop = 0;
-  syncActiveHelpSectionFromScroll();
+  filterHelpManual('');
+  if (sectionId) focusHelpSection(sectionId);
 }
 
-elements.helpBtn.addEventListener('click', openHelpDialog);
-elements.helpNavigation.addEventListener('click', (event) => {
-  const link = event.target.closest('a');
-  if (!link || link.hidden) {
-    return;
-  }
-  event.preventDefault();
-  const targetId = link.hash.slice(HELP_HASH_PREFIX_LENGTH);
+function focusHelpSection(targetId) {
   const heading = document.getElementById(targetId);
   if (!heading) {
     return;
@@ -5183,6 +5257,21 @@ elements.helpNavigation.addEventListener('click', (event) => {
   window.requestAnimationFrame(() => {
     state.helpSuppressNextScrollSync = false;
   });
+}
+
+elements.helpBtn.addEventListener('click', () => openHelpDialog());
+document.querySelectorAll('[data-help-target]').forEach(button => {
+  button.addEventListener('click', () => openHelpDialog(button.dataset.helpTarget));
+});
+elements.helpDialog.addEventListener('keydown', event => {
+  // 交给原生 dialog 处理 Esc，避免工作台同时关闭下层表单。
+  if (event.key === 'Escape') event.stopPropagation();
+});
+elements.helpNavigation.addEventListener('click', event => {
+  const link = event.target.closest('a');
+  if (!link || link.hidden) return;
+  event.preventDefault();
+  focusHelpSection(link.hash.slice(HELP_HASH_PREFIX_LENGTH));
 });
 elements.helpContent.addEventListener('scroll', scheduleHelpScrollSync);
 elements.helpSearchInput.addEventListener('input', () => {
@@ -5223,9 +5312,9 @@ elements.applyAiResultBtn.addEventListener('click', applyAiResult);
 elements.treeResizeHandle.addEventListener('pointerdown', beginTreeResize);
 elements.analysisToggleBtn.addEventListener('click', () => setAnalysisPanelOpen(!state.analysisOpen));
 elements.analysisCloseBtn.addEventListener('click', () => setAnalysisPanelOpen(false));
-elements.selectRecommendedBtn.addEventListener('click', selectRecommendedCandidates);
-elements.selectAllJarsBtn.addEventListener('click', () => setAllCandidatesSelected(true));
-elements.clearJarSelectionBtn.addEventListener('click', () => setAllCandidatesSelected(false));
+elements.selectRecommendedBtn.addEventListener('click', () => changeVisibleJarSelection('recommended'));
+elements.selectAllJarsBtn.addEventListener('click', () => changeVisibleJarSelection(true));
+elements.clearJarSelectionBtn.addEventListener('click', () => changeVisibleJarSelection(false));
 elements.settingsDialog.addEventListener('click', (event) => {
   if (event.target === elements.settingsDialog) {
     closeSettingsDialog();
@@ -5237,13 +5326,20 @@ elements.searchInput.addEventListener('keydown', (event) => {
     event.preventDefault();
     void searchProject();
   } else if (event.key === 'ArrowDown') {
-    const first = elements.searchResults.querySelector('details[open] > button') || elements.searchResults.querySelector('summary');
+    const group = elements.searchResults.querySelector('details');
+    const first = group?.querySelector(group.open ? 'button' : 'summary');
     if (first) {
       event.preventDefault();
       first.focus();
     }
   }
 });
+elements.searchResults.addEventListener('toggle', () => {
+  const button = elements.searchResults.querySelector('.search-group-toggle');
+  if (!button) return;
+  const label = elements.searchResults.querySelector('details[open]') ? SEARCH_COLLAPSE_ALL : SEARCH_EXPAND_ALL;
+  if (button.textContent !== label) button.textContent = label;
+}, true);
 elements.searchResults.addEventListener('keydown', (event) => {
   if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
   const rows = [...elements.searchResults.querySelectorAll('summary, details[open] > button')];
@@ -5258,6 +5354,12 @@ document.addEventListener('keydown', (event) => {
       && state.currentProject && !elements.searchInput.disabled && !workspaceOverlayOpen()) {
     event.preventDefault();
     event.stopPropagation();
+    const view = state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor;
+    const keyword = view?.getProjectSearchSelection();
+    if (keyword && keyword !== elements.searchInput.value) {
+      elements.searchInput.value = keyword;
+      resetProjectSearch(false);
+    }
     elements.searchInput.focus();
     elements.searchInput.select();
   }

@@ -1238,6 +1238,14 @@ body.resizing-tree .content-grid {
   border-bottom: 0;
 }
 
+.search-group-toggle {
+  flex: none;
+  min-height: 24px;
+  height: auto;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
 .search-file {
   flex: none;
   min-width: 0;

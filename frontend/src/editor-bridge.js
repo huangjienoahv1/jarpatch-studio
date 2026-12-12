@@ -822,6 +822,19 @@ class JavaLanguageClient {
   }
 }
 
+// 快捷键只带入短选区，避免误选整行压缩资源时把大段内容放进搜索框。
+const PROJECT_SEARCH_SELECTION_MAX_LENGTH = 256;
+
+function focusedSearchSelection(editor) {
+  if (!editor.hasTextFocus()) return '';
+  const selections = editor.getSelections();
+  if (selections?.length !== 1) return '';
+  const [selection] = selections;
+  if (selection.startLineNumber !== selection.endLineNumber ||
+      selection.endColumn - selection.startColumn > PROJECT_SEARCH_SELECTION_MAX_LENGTH) return '';
+  return editor.getModel().getValueInRange(selection).trim();
+}
+
 function showEditorFind(editor) {
   if (!editor.getModel()) {
     return;
@@ -1226,6 +1239,10 @@ class MonacoEditorFacade {
    */
   didSave() {
     this.languageClient.didSave();
+  }
+
+  getProjectSearchSelection() {
+    return focusedSearchSelection(this.editor);
   }
 
   /**
@@ -1957,6 +1974,10 @@ function createUnicodePreviewView(container) {
      */
     focus() {
       editor.focus();
+    },
+
+    getProjectSearchSelection() {
+      return focusedSearchSelection(editor);
     },
 
     showFind() {

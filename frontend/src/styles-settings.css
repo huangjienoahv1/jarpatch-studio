@@ -43,6 +43,10 @@
   padding-top: 12px;
 }
 
+.modal-footer [data-help-target] {
+  margin-inline-end: auto;
+}
+
 .modal-footer .primary-action,
 .modal-footer .tool-btn {
   height: 34px;

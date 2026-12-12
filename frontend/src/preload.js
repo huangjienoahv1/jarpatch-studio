@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('jarPatch', {
   openArchive: (jarOnly = false) => ipcRenderer.invoke('dialog:openArchive', jarOnly),
   saveArchive: (defaultName) => ipcRenderer.invoke('dialog:saveArchive', defaultName),
+  revealExportFile: (filePath) => ipcRenderer.invoke('export:revealFile', filePath),
   saveDiagnostic: (defaultName, content) => ipcRenderer.invoke('dialog:saveDiagnostic', defaultName, content),
   pickDirectory: (defaultPath, title) => ipcRenderer.invoke('dialog:pickDirectory', defaultPath, title),
   getBackendConnection: () => ipcRenderer.invoke('backend:connection'),

@@ -47,6 +47,7 @@ let backendToken = null;
 let backendInstanceId = null;
 let backendLogPath = null;
 let activeSessionToken = '';
+let selectedExportPath = null;
 let mainWindow = null;
 let backendReady = false;
 const backendLogs = [];
@@ -305,8 +306,16 @@ ipcMain.handle('dialog:openArchive', async (_, jarOnly) => {
   return result.filePaths[0];
 });
 
-ipcMain.handle('dialog:saveArchive', async (_, defaultName) => {
-  const result = await dialog.showSaveDialog({
+function checkExportSender(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame || !activeSessionToken) {
+    throw new Error('请从已登录的主窗口操作导出文件');
+  }
+}
+
+ipcMain.handle('dialog:saveArchive', async (event, defaultName) => {
+  checkExportSender(event);
+  const session = activeSessionToken;
+  const result = await dialog.showSaveDialog(mainWindow, {
     title: '导出修改后的包',
     defaultPath: defaultName || 'patched.jar',
     filters: [
@@ -316,7 +325,25 @@ ipcMain.handle('dialog:saveArchive', async (_, defaultName) => {
   if (result.canceled) {
     return null;
   }
-  return result.filePath;
+  if (session !== activeSessionToken || !result.filePath) return null;
+  selectedExportPath = path.resolve(result.filePath);
+  return selectedExportPath;
+});
+
+ipcMain.handle('export:revealFile', async (event, filePath) => {
+  checkExportSender(event);
+  if (!selectedExportPath || typeof filePath !== 'string' || !path.isAbsolute(filePath) ||
+      path.relative(selectedExportPath, filePath) !== '') {
+    throw new Error('该路径与本次选择的导出文件不一致');
+  }
+  const target = selectedExportPath;
+  const session = activeSessionToken;
+  const stat = await fs.promises.stat(target).catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new Error('导出文件已移动或删除');
+    throw error;
+  });
+  if (!stat.isFile()) throw new Error('导出路径已不是文件');
+  if (session === activeSessionToken && target === selectedExportPath) shell.showItemInFolder(target);
 });
 
 ipcMain.handle('dialog:pickDirectory', async (_, defaultPath, title) => {
@@ -373,7 +400,9 @@ ipcMain.handle('auth:setSessionToken', (event, token) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) {
     throw new Error('仅允许主窗口同步会话状态');
   }
-  activeSessionToken = typeof token === 'string' ? token.trim() : '';
+  const nextToken = typeof token === 'string' ? token.trim() : '';
+  if (activeSessionToken !== nextToken) selectedExportPath = null;
+  activeSessionToken = nextToken;
   return true;
 });
 
