@@ -847,7 +847,7 @@ function renderEditorTabs() {
     closeBtn.type = 'button';
     closeBtn.className = 'editor-tab-close';
     closeBtn.setAttribute('aria-label', `关闭 ${fileName}`);
-    closeBtn.title = '关闭标签（Ctrl+W / ⌘W）';
+    closeBtn.title = closeTabTitle();
     closeBtn.tabIndex = active ? 0 : -1;
     closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
     closeBtn.addEventListener('click', (event) => {
@@ -1220,7 +1220,10 @@ function updateEditorActionButtons() {
   elements.findInEditorBtn.disabled = !hasFile;
   document.getElementById('referencesBtn').disabled = !javaFile || !state.languageServerReady;
   document.getElementById('implementationsBtn').disabled = !javaFile || !state.languageServerReady;
-  document.getElementById('methodOutlineBtn').disabled = !javaFile || !state.languageServerReady;
+  document.getElementById('methodOutlineBtn').disabled = !javaFile;
+  document.getElementById('surroundCodeBtn').disabled = !javaFile || elements.editor.disabled;
+  document.getElementById('postfixBtn').disabled = !javaFile || elements.editor.disabled;
+  document.getElementById('renameSymbolBtn').disabled = !javaFile || !state.languageServerReady || !elements.editor.canRename();
   elements.quickFixBtn.disabled = !javaFile || !state.languageServerReady;
   elements.organizeImportsBtn.disabled = !javaFile || !state.languageServerReady;
   elements.aiInlineBtn.disabled = !editableView || !aiEnabled;
@@ -1771,6 +1774,9 @@ function lockWorkspaceControls() {
   elements.fileEncodingSelect.disabled = true;
   elements.unicodePreviewBtn.disabled = true;
   elements.editor.disabled = true;
+  document.getElementById('surroundCodeBtn').disabled = true;
+  document.getElementById('postfixBtn').disabled = true;
+  document.getElementById('renameSymbolBtn').disabled = true;
   for (const id of ['openFilePickerBtn', 'recentTabsBtn', 'lastEditBtn', 'draftTabsBtn', 'closeOtherSavedTabsBtn', 'fileBaselineBtn', 'referencesBtn', 'implementationsBtn', 'methodOutlineBtn', 'saveAllBtn', 'formatDocumentBtn']) {
     document.getElementById(id).disabled = true;
   }
@@ -5930,6 +5936,7 @@ async function initializeApplication() {
   const connection = await window.jarPatch.getBackendConnection();
   window.jarPatchApiClient.configure(connection);
   elements.editor.onOpenDefinition(jumpToLocation);
+  elements.editor.onMethodNavigation(jumpToAdjacentMethod);
   elements.editor.onLanguageStatus(handleLanguageStatus);
   elements.editor.onCursorChange(position => {
     updateCursorStatus(position);

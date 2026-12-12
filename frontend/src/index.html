@@ -674,6 +674,47 @@
         <section data-help-section="help-editor" data-help-keywords="文件树 编辑器 monaco 标签 tabs 图钉 切换文件 Ctrl+E 面包屑 复制路径 合并包路径 compact folders 折叠 搜索 编码 utf-8 gbk 中文预览 unicode 保存 快速修复 整理import ai 补全 助手">
           <h3 id="help-editor" tabindex="-1">文件浏览、编辑与预览</h3>
           <dl>
+            <dt>IDEA 键位与 Java 模板</dt>
+            <dd>默认启用。在「查看」取消「IDEA 键位」可恢复原快捷键，本机会记住选择。保存仍使用 <kbd>Ctrl+S</kbd> 保存当前文件，<kbd>Ctrl+Alt+S</kbd> 全部保存。</dd>
+            <dd>在 Java 代码行首输入 <code>sout</code> 打印、<code>psvm</code> 或 <code>main</code> 生成入口、<code>fori</code> 或 <code>iter</code> 生成循环、<code>ifn</code> 或 <code>inn</code> 判断空值。按 <kbd>Tab</kbd> 展开，再用 <kbd>Tab</kbd> 和 <kbd>Shift+Tab</kbd> 切换占位符。还支持 <code>serr</code>、<code>soutv</code>、<code>psf</code>、<code>psfs</code>、<code>psfi</code>。模板和 Java 关键词补全可离线使用。</dd>
+            <dt>Java 后缀补全</dt>
+            <dd>在独立一行输入 <code>order.getId().sout</code> 后按 <kbd>Tab</kbd>，可展开成 <code>System.out.println(order.getId());</code>。输入 <code>order.nn</code> 并按 Tab 生成非空判断。也可以在表达式末尾选择「代码操作 → 后缀补全」，按名称或用途搜索。</dd>
+            <dd>支持 <code>.sout</code>、<code>.serr</code>、<code>.if</code>、<code>.else</code>、<code>.null</code>、<code>.nn</code>、<code>.while</code>、<code>.for</code>、<code>.var</code>、<code>.return</code>、<code>.throw</code>。本地只解析表达式语法，变量类型和名称用 Tab 填写。启用 IDEA 键位后，完整后缀优先响应 Tab，成员补全列表仍可用回车选择。</dd>
+            <dt>包围代码与符号重命名</dt>
+            <dd>在 Java 源码中选中完整语句行，或将光标放在一个非空行。选择「代码操作 → 包围代码」，输入 if、for、while、try 或 synchronized，回车套用，再用 Tab 填写条件等占位符。可离线使用，请自行核对语句边界和异常处理。</dd>
+            <dd>连接支持重命名的 JDT LS 后，把光标放在符号上，选「代码操作 → 重命名符号」，输入新名称后回车确认，Esc 取消。只接受当前文件内的修改。服务器返回跨文件修改或文件操作时会整次拒绝。结果保留为草稿，可撤销。引用范围取决于服务端已索引的源码。</dd>
+            <dd>JDT LS 提供读写类型时，光标停在符号上会以蓝色标记读取、橙色标记写入。</dd>
+            <dt>方法大纲与跳转</dt>
+            <dd>通过「代码操作 → 方法大纲」按方法签名或所属类筛选，回车跳转。未连接 JDT LS 或服务端不提供大纲时，会在本机解析当前草稿，包含未保存的修改。语法不完整时请先补全代码。用上下方法快捷键可在方法与构造器之间跳转，按 Alt+← 返回原位置。</dd>
+          </dl>
+          <div class="help-table-wrap">
+            <table class="help-table">
+              <thead><tr><th>主编辑区操作</th><th>Windows / Linux</th><th>macOS</th></tr></thead>
+              <tbody>
+                <tr><td>复制当前行或选区到后面</td><td>Ctrl+D</td><td>⌘D</td></tr>
+                <tr><td>删除行 / 重做</td><td>Ctrl+Y / Ctrl+Shift+Z</td><td>⌘⌫ / ⌘⇧Z</td></tr>
+                <tr><td>上移 / 下移代码行</td><td>Alt+Shift+↑ / ↓</td><td>⌥⇧↑ / ↓</td></tr>
+                <tr><td>下方 / 上方插入新行</td><td>Shift+Enter / Ctrl+Alt+Enter</td><td>⇧⏎ / ⌘⌥⏎</td></tr>
+                <tr><td>合并行 / 跳到配对括号</td><td>Ctrl+Shift+J / Ctrl+Shift+M</td><td>⌃⇧J / ⌃M</td></tr>
+                <tr><td>行注释 / 块注释</td><td>Ctrl+/ 、Ctrl+Shift+/</td><td>⌘/ 、⌘⌥/</td></tr>
+                <tr><td>扩大 / 缩小选区</td><td>Ctrl+W / Ctrl+Shift+W</td><td>⌥↑ / ⌥↓</td></tr>
+                <tr><td>多选下一个 / 全部匹配项</td><td>Alt+J / Ctrl+Alt+Shift+J</td><td>⌃G / ⌘⌃G</td></tr>
+                <tr><td>替换 / 格式化文件</td><td>Ctrl+R / Ctrl+Alt+L</td><td>⌘R / ⌘⌥L</td></tr>
+                <tr><td>包围 Java 代码</td><td>Ctrl+Alt+T</td><td>⌘⌥T</td></tr>
+                <tr><td>选择 Java 后缀补全</td><td>Ctrl+Alt+J</td><td>⌘⌥J</td></tr>
+                <tr><td>重命名符号（JDT LS）</td><td>Shift+F6</td><td>⇧F6</td></tr>
+                <tr><td>上一个 / 下一个方法</td><td>Alt+↑ / ↓</td><td>⌃⇧↑ / ↓</td></tr>
+                <tr><td>跳转到 Java 类 / 快速打开文件</td><td>Ctrl+N / Ctrl+Shift+N</td><td>⌘O / ⌘⇧O</td></tr>
+                <tr><td>命令面板 / 跳到行</td><td>Ctrl+Shift+A / Ctrl+G</td><td>⌘⇧A / ⌘L</td></tr>
+                <tr><td>参数提示 / 悬浮文档（JDT LS）</td><td>Ctrl+P / Ctrl+Q</td><td>⌘P / F1</td></tr>
+                <tr><td>跳到定义 / 查找实现（JDT LS）</td><td>Ctrl+B / Ctrl+Alt+B</td><td>⌘B / ⌘⌥B</td></tr>
+                <tr><td>方法大纲</td><td>Ctrl+F12</td><td>⌘F12</td></tr>
+                <tr><td>查找引用（JDT LS）</td><td>Alt+F7</td><td>⌥F7</td></tr>
+                <tr><td>快速修复 / 整理 import（JDT LS）</td><td>Alt+Enter / Ctrl+Alt+O</td><td>⌥⏎ / ⌘⌥O</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <dl>
             <dt>文件树（sources 与 extracted）</dt>
             <dd><code>sources</code> 存放反编译得到的 Java 源码，主包源码按包名展开，勾选的嵌套 Jar 源码位于 <code>sources/nested-jars/原相对路径/...</code>。在 <code>extracted</code> 展开子包可打开其中的 XML。未签名子包的 XML 保存后可直接导出主包，已签名子包的 XML 仅可查看。点击工具栏「替换子包」并选择本地 JAR，程序会定位唯一同名的子包供确认。遇到文件名不同或多个同名子包时，可从文件树点击目标子包旁的「替换」。确认替换后再导出主包。</dd>
             <dt>文件树效率工具与搜索</dt>
@@ -684,7 +725,7 @@
             <dt>逐条查看项目搜索结果</dt>
             <dd>结果按文件分组，点击路径可折叠或展开。选择「文件名」可打开文件，选择正文可定位到该行首次命中的原文列。用结果栏的上下箭头或 <kbd>F4</kbd> / <kbd>Shift+F4</kbd> 逐条跳转，包括折叠组内的命中。按 <kbd>Alt+←</kbd> 可回到之前的位置。</dd>
             <dt>从日志跳到源码</dt>
-            <dd>按 <kbd>Ctrl+P</kbd>（macOS 为 <kbd>⌘P</kbd>），输入 <code>OrderService.java:87</code> 或 <code>OrderService.java:87:12</code>，选择目标文件后回车。只输入 <code>:87</code> 可跳到当前文件的第 87 行。也可粘贴一行带源码行号的 Java 异常堆栈；如果同一源码存在于多个包，按列表中的归属路径选择。按 <kbd>Alt+←</kbd> 回到跳转前的位置。</dd>
+            <dd>点击「快速打开」，输入 <code>OrderService.java:87</code> 或 <code>OrderService.java:87:12</code>，选择目标文件后回车。只输入 <code>:87</code> 可跳到当前文件的第 87 行。也可粘贴一行带源码行号的 Java 异常堆栈。如果同一源码存在于多个包，按列表中的归属路径选择。按 <kbd>Alt+←</kbd> 回到跳转前的位置。未启用 IDEA 键位或当前编辑区没有 Java 参数提示时，<kbd>Ctrl+P</kbd>（macOS 为 <kbd>⌘P</kbd>）仍可快速打开。</dd>
             <dt>多文件标签栏与路径复制</dt>
             <dd>切换标签会保留草稿、撤销记录和光标位置。未保存的文件显示橙色圆点，点击「全部保存并编译」可一起保存。重名标签会显示归属包和必要的目录。点击路径旁的定位按钮会选中文件树中的当前文件，并保留搜索结果。「查看 → 文件树跟随当前文件」开启后，切换文件会自动展开对应目录。</dd>
             <dd>点击复制按钮可复制相对路径。按住 <kbd>Shift</kbd> 点击，或选择「查看 → 复制当前位置」，可带上行列号。中文预览中字符宽度与原文不同，仅复制路径和行号。</dd>
@@ -697,7 +738,7 @@
             <dd>点击文件名旁的图钉，将标签固定到左侧，再点一次取消固定。重新打开同一项目时会恢复固定状态。「查看 → 关闭其他已保存标签」保留当前文件、固定标签和草稿。「查看 → 未保存的文件」可以单独查找草稿。</dd>
             <dd>新开文件后超过 12 个标签时，优先自动关闭最久没看的普通已保存标签。固定标签和草稿会保留。可从「查看 → 最近关闭的标签」找回，或按 <kbd>Ctrl+Shift+T</kbd>（macOS 为 <kbd>⌘⇧T</kbd>）重新打开最近关闭的文件，恢复上次阅读位置。</dd>
             <dt>关闭文件</dt>
-            <dd>按 <kbd>Ctrl+W</kbd>（macOS 为 <kbd>⌘W</kbd>）关闭当前标签，或用鼠标中键点击要关闭的标签。有草稿时，可选择「保存并关闭」「放弃修改」或「取消」。保存冲突、写入失败或保存期间又有输入时，标签会保留，方便继续编辑。</dd>
+            <dd>按 <kbd>Ctrl+F4</kbd>（macOS 为 <kbd>⌘W</kbd>）关闭当前标签，或用鼠标中键点击要关闭的标签。关闭 IDEA 键位后也可用 <kbd>Ctrl+W</kbd>。有草稿时，可选择「保存并关闭」「放弃修改」或「取消」。保存冲突、写入失败或保存期间又有输入时，标签会保留，方便继续编辑。</dd>
             <dt>换行和字号</dt>
             <dd>在「查看」菜单调整字号，或按 <kbd>Alt+Z</kbd> 切换视觉换行。主编辑器和中文预览沿用同一组本机设置。</dd>
             <dt>编码切换与保存</dt>
@@ -1641,6 +1682,9 @@
                   <summary class="editor-btn">代码操作</summary>
                   <div class="editor-menu-body">
                 <button id="methodOutlineBtn" class="editor-btn" type="button" disabled title="当前 Java 文件的方法（Ctrl+Shift+O）">方法大纲</button>
+                <button id="surroundCodeBtn" class="editor-btn" type="button" disabled title="用 if、try 等结构包围选区或当前行">包围代码…</button>
+                <button id="postfixBtn" class="editor-btn" type="button" disabled title="在单行表达式末尾选择要展开的后缀">后缀补全…</button>
+                <button id="renameSymbolBtn" class="editor-btn" type="button" disabled title="使用 JDT LS 重命名当前文件内的符号，不跨文件修改">重命名符号…</button>
                 <button id="referencesBtn" class="editor-btn" type="button" disabled>查找引用</button>
                 <button id="implementationsBtn" class="editor-btn" type="button" disabled>查找实现</button>
                 <button id="quickFixBtn" class="editor-btn" type="button" disabled title="打开 Java 快速修复菜单">快速修复</button>
@@ -1657,6 +1701,8 @@
                 <details class="editor-menu">
                   <summary class="editor-btn">查看</summary>
                   <div class="editor-menu-body">
+                    <label title="仅切换主编辑区键位。Windows 下 Ctrl+W 扩选，Ctrl+F4 关闭标签，Ctrl+Y 删除行。"><input id="ideaKeys" type="checkbox" checked> IDEA 键位</label>
+                    <button type="button" class="editor-btn" data-help-target="help-editor">快捷键与 Java 模板…</button>
                     <label><input id="wrapCode" type="checkbox"> 自动换行（Alt+Z）</label>
                     <label><input id="followEditorFile" type="checkbox"> 文件树跟随当前文件</label>
                     <label>代码字号 <select id="codeFontSize" aria-label="代码字号"></select></label>

@@ -2,6 +2,7 @@ import { format } from 'prettier/standalone';
 import java from 'prettier-plugin-java';
 import xml from '@prettier/plugin-xml';
 import { applyEdits, format as formatJson, parseTree, printParseErrorCode } from 'jsonc-parser';
+import { checkJavaExpression, offlineJavaMethods } from './java-syntax.js';
 
 // JSON 只替换空白，保留大整数、字符串转义、重复键及原始键顺序。
 function formatJsonDocument(source, options) {
@@ -18,6 +19,14 @@ function formatJsonDocument(source, options) {
 self.onmessage = async ({ data }) => {
   try {
     const { source, language, tabSize, insertSpaces, eol } = data;
+    if (data.operation === 'javaMethods') {
+      self.postMessage({ result: offlineJavaMethods(source) });
+      return;
+    }
+    if (data.operation === 'javaExpression') {
+      self.postMessage({ result: checkJavaExpression(source) });
+      return;
+    }
     let formatted;
     if (language === 'json') {
       formatted = formatJsonDocument(source, { tabSize, insertSpaces, eol });
@@ -35,8 +44,12 @@ self.onmessage = async ({ data }) => {
         throw new Error('当前文件类型没有格式化器');
       }
     }
-    self.postMessage({ formatted });
+    self.postMessage({ result: formatted });
   } catch (error) {
-    self.postMessage({ error: error.message || String(error) });
+    const message = error.message || String(error);
+    const location = data.operation && message.match(/(?:lexing|parsing) errors detected in line: (\d+), column: (\d+)/);
+    self.postMessage({ error: location
+      ? 'Java 语法无法解析，请检查第 ' + location[1] + ' 行第 ' + location[2] + ' 列附近的代码'
+      : message });
   }
 };

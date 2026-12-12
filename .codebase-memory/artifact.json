@@ -1,11 +1,11 @@
 {
     "schema_version": 2,
-    "commit": "c4238be19b28aa09b9567c8f4e3f257eedd0e8aa",
-    "indexed_at": "2026-12-12T03:10:24Z",
+    "commit": "75237eca935599143438f45accc792d0ec1c9b7f",
+    "indexed_at": "2026-12-12T03:44:33Z",
     "project": "C-code-mynew-jarpatch-studio",
-    "nodes": 4921,
-    "edges": 17078,
-    "original_size": 20709376,
-    "compressed_size": 3652508,
+    "nodes": 4993,
+    "edges": 17376,
+    "original_size": 20774912,
+    "compressed_size": 3666911,
     "compression_level": 3
 }

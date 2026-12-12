@@ -1,6 +1,11 @@
+import { CancellationError } from 'monaco-editor/esm/vs/base/common/errors.js';
 import { StandaloneServices } from 'monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js';
 import { IEditorWorkerService } from 'monaco-editor/esm/vs/editor/common/services/editorWorker.js';
+import { MessageController } from 'monaco-editor/esm/vs/editor/contrib/message/browser/messageController.js';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
+import { installIdeaEditing, prepareJavaPostfix, prepareJavaSurround, registerMethodNavigation } from './idea-editing.js';
+import 'monaco-editor/esm/vs/editor/contrib/rename/browser/rename.js';
+import 'monaco-editor/esm/vs/editor/contrib/wordHighlighter/browser/wordHighlighter.js';
 import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController.js';
 import 'monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution.js';
 import 'monaco-editor/esm/vs/editor/contrib/gotoSymbol/browser/goToCommands.js';
@@ -14,6 +19,17 @@ import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution.
 import 'monaco-editor/esm/vs/basic-languages/css/css.contribution.js';
 
 const FORMAT_TIMEOUT_MS = 45000;
+const SIGNATURE_TIMEOUT_MS = 8000;
+const SYMBOL_TIMEOUT_MS = 15000;
+const EXPRESSION_WORKER_IDLE_MS = 30000;
+const JAVA_DOCUMENT = { language: 'java', scheme: 'file' };
+const RENAME_UNAVAILABLE = '请将光标放在当前文件中可重命名的 Java 符号上';
+const RENAME_STALE = '文档已变化，本次重命名未应用';
+const HIGHLIGHT_KINDS = new Map([
+  [1, monaco.languages.DocumentHighlightKind.Text],
+  [2, monaco.languages.DocumentHighlightKind.Read],
+  [3, monaco.languages.DocumentHighlightKind.Write]
+]);
 const LANGUAGE_SERVER_OWNER = 'eclipse-jdt-ls';
 const LANGUAGE_SERVER_CHANGE_DELAY_MS = 250;
 const DEFAULT_LANGUAGE = 'plaintext';
@@ -74,6 +90,8 @@ function registerStudioMonacoThemes() {
       'editor.lineHighlightBorder': '#1d2738',
       'editor.selectionBackground': '#264f78',
       'editor.inactiveSelectionBackground': '#1c3148',
+      'editor.wordHighlightBackground': '#528bce42',
+      'editor.wordHighlightStrongBackground': '#dc9c3659',
       'editorLineNumber.foreground': '#4f6078',
       'editorLineNumber.activeForeground': '#93c5fd',
       'editorGutter.background': '#0d1117',
@@ -101,6 +119,8 @@ function registerStudioMonacoThemes() {
       'editor.lineHighlightBackground': '#f4f7fc',
       'editor.lineHighlightBorder': '#e6edf7',
       'editor.selectionBackground': '#bfdbfe',
+      'editor.wordHighlightBackground': '#60a5fa47',
+      'editor.wordHighlightStrongBackground': '#f59e0b50',
       'editor.inactiveSelectionBackground': '#e2e8f0',
       'editorLineNumber.foreground': '#94a3b8',
       'editorLineNumber.activeForeground': '#2563eb',
@@ -137,21 +157,60 @@ self.MonacoEnvironment = {
   getWorkerUrl: () => './generated/editor-worker.js'
 };
 
-// 每次显式格式化才加载解析器。任务结束后释放 Worker 及其语法树。
-async function formatOffline(request) {
-  const worker = new Worker('./generated/format-worker.js');
+// 仅复用成功处理过单行表达式的空闲线程，不保留格式化和大纲用过的整份源码。
+let idleExpressionWorker;
+let expressionIdleTimer;
+function releaseExpressionWorker() {
+  clearTimeout(expressionIdleTimer);
+  idleExpressionWorker?.terminate();
+  idleExpressionWorker = null;
+}
+
+async function runSourceWorker(request) {
+  const expression = request.operation === 'javaExpression';
+  let worker;
+  if (expression && idleExpressionWorker) {
+    clearTimeout(expressionIdleTimer);
+    worker = idleExpressionWorker;
+    idleExpressionWorker = null;
+  } else {
+    worker = new Worker('./generated/format-worker.js');
+  }
+  const action = request.operation ? 'Java 语法分析' : '格式化';
   let timer;
   try {
-    return await new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('格式化超过 45 秒，请检查文件大小或语法')), FORMAT_TIMEOUT_MS);
-      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.formatted);
-      worker.onerror = event => reject(new Error(event.message || '本地格式化器加载失败'));
+    const result = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(action + '超时，请检查文件大小或语法')),
+        request.operation ? SYMBOL_TIMEOUT_MS : FORMAT_TIMEOUT_MS);
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.result);
+      worker.onerror = event => reject(new Error(event.message || action + '后台线程加载失败'));
       worker.postMessage(request);
     });
+    if (expression && !idleExpressionWorker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      idleExpressionWorker = worker;
+      expressionIdleTimer = setTimeout(releaseExpressionWorker, EXPRESSION_WORKER_IDLE_MS);
+    }
+    return result;
   } finally {
     clearTimeout(timer);
-    worker.terminate();
+    if (worker !== idleExpressionWorker) worker.terminate();
   }
+}
+
+// 只缓存当前模型版本的签名和位置。关闭标签后模型及对应缓存可一起回收。
+const localMethodIndexes = new WeakMap();
+function localMethodIndex(model) {
+  const version = model.getVersionId();
+  const cached = localMethodIndexes.get(model);
+  if (cached?.version === version) return cached.pending;
+  const pending = runSourceWorker({ operation: 'javaMethods', source: model.getValue() });
+  localMethodIndexes.set(model, { version, pending });
+  pending.catch(() => {
+    if (localMethodIndexes.get(model)?.pending === pending) localMethodIndexes.delete(model);
+  });
+  return pending;
 }
 
 const COMPLETION_KIND_MAP = new Map([
@@ -242,13 +301,13 @@ class JavaLanguageClient {
       this.notify('workspace/didChangeConfiguration', { settings: this.createJavaSettings() });
       this.initialized = true;
       this.registerProviders();
+      if (this.facade.model) {
+        this.openDocument(this.facade.model);
+      }
       this.statusListener({
         state: 'ready',
         message: `${MESSAGE_JAVA_INTELLIGENCE_CONNECTED_PREFIX}${launch.processId}${MESSAGE_JAVA_INTELLIGENCE_CONNECTED_SUFFIX}`
       });
-      if (this.facade.model) {
-        this.openDocument(this.facade.model);
-      }
     } catch (error) {
       // 初始化失败时立即回收本次精确启动的进程，避免残留 JDT LS 占用工作区。
       await this.stop();
@@ -426,6 +485,76 @@ class JavaLanguageClient {
     return Boolean(this.initialized && model && model === this.facade.model && model.uri.toString() === this.documentUri);
   }
 
+  // 请求前刷新草稿，返回时再次检查文档和版本，防止旧位置被应用到新代码。
+  async requestSymbol(model, position, token, method, params = {}) {
+    const version = model.getVersionId();
+    const session = this.serverCapabilities;
+    const current = () => !token.isCancellationRequested && !model.isDisposed() && !this.stopping
+      && session === this.serverCapabilities && !this.facade.hidden
+      && this.isManagedDocumentModel(model) && version === model.getVersionId();
+    if (!current()) return;
+    await this.syncDocumentChange(model);
+    if (!current()) return;
+    const result = await this.request(method, {
+      textDocument: { uri: model.uri.toString() }, position: toLspPosition(position), ...params
+    }, SYMBOL_TIMEOUT_MS);
+    if (current()) return result;
+  }
+
+  registerSymbolProviders() {
+    if (this.serverCapabilities.documentHighlightProvider) {
+      this.disposables.push(monaco.languages.registerDocumentHighlightProvider(JAVA_DOCUMENT, {
+        provideDocumentHighlights: async (model, position, token) => {
+          const highlights = await this.requestSymbol(model, position, token, 'textDocument/documentHighlight');
+          return highlights?.map(item => ({
+            range: toMonacoRange(item.range),
+            kind: HIGHLIGHT_KINDS.get(item.kind) ?? monaco.languages.DocumentHighlightKind.Text
+          }));
+        }
+      }));
+    }
+    const rename = this.serverCapabilities.renameProvider;
+    if (!rename) return;
+    this.disposables.push(monaco.languages.registerRenameProvider(JAVA_DOCUMENT, {
+      resolveRenameLocation: async (model, position, token) => {
+        if (!this.facade.canRename() || !this.isManagedDocumentModel(model)) return { rejectReason: RENAME_UNAVAILABLE };
+        try {
+          if (rename.prepareProvider) {
+            const target = await this.requestSymbol(model, position, token, 'textDocument/prepareRename');
+            if (token.isCancellationRequested) throw new CancellationError();
+            if (!target || !this.facade.canRename()) return { rejectReason: RENAME_UNAVAILABLE };
+            if (!target.defaultBehavior) {
+              const range = monaco.Range.lift(toMonacoRange(target.range || target));
+              return { range, text: target.placeholder ?? model.getValueInRange(range) };
+            }
+          }
+          const word = model.getWordAtPosition(position);
+          if (!word) return { rejectReason: RENAME_UNAVAILABLE };
+          return { text: word.word, range: new monaco.Range(position.lineNumber, word.startColumn,
+            position.lineNumber, word.endColumn) };
+        } catch (error) {
+          if (token.isCancellationRequested) throw new CancellationError();
+          return { rejectReason: '无法开始重命名：' + error.message };
+        }
+      },
+      provideRenameEdits: async (model, position, newName, token) => {
+        const version = model.getVersionId();
+        try {
+          if (!this.facade.canRename()) throw new Error(RENAME_STALE);
+          const result = await this.requestSymbol(model, position, token, 'textDocument/rename', { newName });
+          if (token.isCancellationRequested || !this.isManagedDocumentModel(model)) return;
+          if (!this.facade.canRename() || version !== model.getVersionId()) throw new Error(RENAME_STALE);
+          return currentFileRename(result, model, version);
+        } catch (error) {
+          if (token.isCancellationRequested || !this.isManagedDocumentModel(model) || this.facade.hidden) return;
+          // 独立版 Monaco 默认只把提交阶段的拒绝原因写到控制台，原位提示用户。
+          MessageController.get(this.facade.editor).showMessage(error.message, position);
+          return { edits: [], rejectReason: error.message };
+        }
+      }
+    }));
+  }
+
   async formattingEdits(model, options) {
     if (!this.isManagedDocumentModel(model)) return [];
     const version = model.getVersionId();
@@ -442,6 +571,43 @@ class JavaLanguageClient {
    * 注册当前语言服务器会话对应的 Monaco 语义能力。
    */
   registerProviders() {
+    this.registerSymbolProviders();
+    const signatureHelp = this.serverCapabilities.signatureHelpProvider;
+    if (signatureHelp) {
+      this.disposables.push(monaco.languages.registerSignatureHelpProvider('java', {
+        signatureHelpTriggerCharacters: signatureHelp.triggerCharacters || ['(', ','],
+        signatureHelpRetriggerCharacters: signatureHelp.retriggerCharacters || [')'],
+        provideSignatureHelp: async (model, position, token, context) => {
+          const version = model.getVersionId();
+          const current = () => !token.isCancellationRequested && this.isManagedDocumentModel(model)
+            && !model.isDisposed() && model.getVersionId() === version;
+          if (!current()) return null;
+          await this.syncDocumentChange(model);
+          if (!current()) return null;
+          const response = await this.request('textDocument/signatureHelp', {
+            textDocument: { uri: model.uri.toString() },
+            position: toLspPosition(position),
+            context: {
+              triggerKind: context.triggerKind,
+              triggerCharacter: context.triggerCharacter,
+              isRetrigger: context.isRetrigger
+            }
+          }, SIGNATURE_TIMEOUT_MS);
+          if (!current() || !response?.signatures?.length) return null;
+          const signatures = response.signatures.map(signature => ({
+            ...signature,
+            documentation: toMonacoDocumentation(signature.documentation),
+            parameters: (signature.parameters || []).map(parameter => ({
+              ...parameter, documentation: toMonacoDocumentation(parameter.documentation)
+            }))
+          }));
+          const activeSignature = signatures[response.activeSignature] ? response.activeSignature : 0;
+          const activeParameter = signatures[activeSignature].activeParameter ?? response.activeParameter ?? 0;
+          return { value: { signatures, activeSignature, activeParameter }, dispose() {} };
+        }
+      }));
+    }
+
     this.disposables.push(monaco.languages.registerCompletionItemProvider('java', {
       triggerCharacters: ['.', '@', '#'],
       provideCompletionItems: async (model, position, context, token) => {
@@ -449,7 +615,7 @@ class JavaLanguageClient {
           return { suggestions: [] };
         }
         await this.syncDocumentChange(model);
-        if (token.isCancellationRequested) {
+        if (token.isCancellationRequested || !this.isManagedDocumentModel(model)) {
           return { suggestions: [] };
         }
         const response = await this.request('textDocument/completion', {
@@ -458,18 +624,21 @@ class JavaLanguageClient {
           // Monaco 的触发类型从 0 开始，LSP 从 1 开始。
           context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter }
         });
+        if (token.isCancellationRequested || !this.isManagedDocumentModel(model)) return { suggestions: [] };
         const items = Array.isArray(response) ? response : (response && response.items) || [];
         return {
           suggestions: items.map((item) => toMonacoCompletion(item, model, position)),
           incomplete: response?.isIncomplete === true
         };
       },
-      resolveCompletionItem: async (item) => {
-        if (!item._lspItem) {
+      resolveCompletionItem: async (item, token) => {
+        const { model, position } = item._origin;
+        if (!item._lspItem || token.isCancellationRequested || !this.isManagedDocumentModel(model)) {
           return item;
         }
         const resolved = await this.request('completionItem/resolve', item._lspItem);
-        return Object.assign(item, toMonacoCompletion(resolved, this.facade.model, this.facade.editor.getPosition()));
+        if (token.isCancellationRequested || !this.isManagedDocumentModel(model)) return item;
+        return Object.assign(item, toMonacoCompletion(resolved, model, position));
       }
     }));
 
@@ -563,7 +732,17 @@ class JavaLanguageClient {
             }
           },
           hover: { contentFormat: ['markdown', 'plaintext'] },
+          signatureHelp: {
+            contextSupport: true,
+            signatureInformation: {
+              documentationFormat: ['markdown', 'plaintext'],
+              parameterInformation: { labelOffsetSupport: true },
+              activeParameterSupport: true
+            }
+          },
           definition: { linkSupport: true },
+          rename: { prepareSupport: true },
+          documentHighlight: {},
           references: {},
           implementation: { linkSupport: true },
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
@@ -891,6 +1070,7 @@ class MonacoEditorFacade {
       wordWrap: 'off'
     });
     this.languageClient = new JavaLanguageClient(this, (status) => this.statusListener(status));
+    this.ideaKeymap = installIdeaEditing(this);
     this.editor.onDidChangeModelContent(() => this.handleModelContentChanged());
     this.editor.onDidChangeCursorPosition((event) => {
       if (event && event.position) {
@@ -940,6 +1120,7 @@ class MonacoEditorFacade {
    * 关闭当前文件模型并清空编辑区。
    */
   closeDocument() {
+    releaseExpressionWorker();
     this.languageClient.closeDocument();
     if (this.model) {
       this.model.dispose();
@@ -1050,7 +1231,7 @@ class MonacoEditorFacade {
         const error = parsed.getElementsByTagNameNS(errorNamespace, 'parsererror')[0];
         if (error) throw new Error(error.textContent.trim());
       }
-      const formatted = await formatOffline({ language, source, eol: model.getEOL(), tabSize, insertSpaces });
+      const formatted = await runSourceWorker({ language, source, eol: model.getEOL(), tabSize, insertSpaces });
       if (!current()) return 'stale';
       if (source === formatted) return 'unchanged';
       edits = [{ range: model.getFullModelRange(), text: formatted }];
@@ -1094,30 +1275,41 @@ class MonacoEditorFacade {
     });
   }
 
-  /** 从当前 Java 文件的符号树提取方法、构造器及其所属类型。 */
+  /** 优先使用语言服务器符号树，未提供符号服务时从当前 Java 草稿的语法树提取声明。 */
   async methodOutline(path) {
     const client = this.languageClient;
     const model = this.model;
-    if (!client.isManagedDocumentModel(model)) throw new Error('请先连接 Java 语言服务器');
+    if (!model || model.getLanguageId() !== 'java') throw new Error('请打开 Java 源文件');
+    const version = model.getVersionId();
     const uri = model.uri.toString();
-    await client.syncDocumentChange(model);
-    const symbols = await client.request('textDocument/documentSymbol', { textDocument: { uri } });
     const files = [];
+    function addMethod({ owner, signature, line, column }) {
+      const label = (owner ? owner + ' · ' : '') + signature;
+      files.push({ path, kind: 'JAVA', line, column, searchText: label, label: label + '（行 ' + line + '）' });
+    }
     function visit(symbol, parent) {
       const owner = symbol.containerName || parent;
       const range = symbol.selectionRange || symbol.location?.range || symbol.range;
       if (LSP_METHOD_KINDS.has(symbol.kind) && range && (!symbol.location || symbol.location.uri === uri)) {
         const signature = [symbol.name, symbol.detail].filter(Boolean).join(' ');
-        const line = range.start.line + 1;
-        const label = (owner ? owner + ' · ' : '') + signature;
-        files.push({ path, kind: 'JAVA', line, column: range.start.character + 1,
-          searchText: label, label: label + '（行 ' + line + '）' });
+        addMethod({ owner, signature, line: range.start.line + 1, column: range.start.character + 1 });
       }
       for (const child of symbol.children || []) visit(child, symbol.name);
     }
-    for (const symbol of symbols || []) visit(symbol, '');
+    const remote = client.isManagedDocumentModel(model) && client.serverCapabilities.documentSymbolProvider;
+    if (remote) {
+      await client.syncDocumentChange(model);
+      const symbols = await client.request('textDocument/documentSymbol', { textDocument: { uri } }, SYMBOL_TIMEOUT_MS);
+      for (const symbol of symbols || []) visit(symbol, '');
+    } else {
+      const methods = await localMethodIndex(model);
+      methods.forEach(addMethod);
+    }
+    if (model !== this.model || model.isDisposed() || version !== model.getVersionId()) {
+      throw new Error('源码已变化，请重新打开方法大纲');
+    }
     files.sort((a, b) => a.line - b.line || a.column - b.column);
-    return { files };
+    return { files, hint: remote ? 'JDT LS' : '本地解析 · 当前草稿' };
   }
 
   trackBaseline(content, showChanges, onError) {
@@ -1184,6 +1376,46 @@ class MonacoEditorFacade {
   /** 仅更新排版参数，保留模型和撤销历史。 */
   setReadingOptions(options) {
     this.editor.updateOptions(options);
+  }
+
+  setIdeaKeymap(enabled) {
+    this.ideaKeymap.set(enabled);
+  }
+
+  hasTextFocus() {
+    return this.editor.hasTextFocus();
+  }
+
+  hasParameterHints() {
+    return this.getLanguageId() === 'java' && this.languageClient.isManagedDocumentModel(this.model)
+      && Boolean(this.languageClient.serverCapabilities.signatureHelpProvider);
+  }
+
+  canRename() {
+    return !this.hidden && !this.readOnly && this.getLanguageId() === 'java' && this.languageClient.isManagedDocumentModel(this.model)
+      && Boolean(this.languageClient.serverCapabilities.renameProvider);
+  }
+
+  renameSymbol() {
+    if (!this.canRename()) return;
+    this.editor.focus();
+    return this.editor.getAction('editor.action.rename').run();
+  }
+
+  prepareSurround() {
+    return prepareJavaSurround(this);
+  }
+
+  checkExpression(source) {
+    return runSourceWorker({ operation: 'javaExpression', source });
+  }
+
+  preparePostfix() {
+    return prepareJavaPostfix(this);
+  }
+
+  onMethodNavigation(navigate) {
+    registerMethodNavigation(this.editor, navigate);
   }
 
   getCursorPosition() {
@@ -1411,7 +1643,7 @@ class MonacoEditorFacade {
           }]
         };
       },
-      freeInlineCompletions() {}
+      disposeInlineCompletions() {}
     });
   }
 
@@ -1661,7 +1893,8 @@ function toMonacoCompletion(item, model, position) {
     sortText: item.sortText,
     filterText: item.filterText,
     preselect: item.preselect,
-    _lspItem: item
+    _lspItem: item,
+    _origin: { model, position }
   };
 }
 
@@ -1732,9 +1965,38 @@ function collectWorkspaceTextEdits(workspaceEdit) {
     if (!change.textDocument || !Array.isArray(change.edits)) {
       return [];
     }
-    groups.push({ uri: change.textDocument.uri, edits: change.edits });
+    groups.push({ uri: change.textDocument.uri, version: change.textDocument.version, edits: change.edits });
   }
   return groups;
+}
+
+// 只接受当前草稿的完整重命名。文件操作、跨文件或过期结果一律整批拒绝。
+function currentFileRename(result, model, version) {
+  if (!result) throw new Error('语言服务器未返回可应用的重命名修改');
+  if (result.documentChanges?.some(change => change.kind || !change.textDocument)) {
+    throw new Error('此次重命名涉及文件操作，未应用任何修改');
+  }
+  const groups = collectWorkspaceTextEdits(result);
+  if (!groups.length || !groups.some(group => group.edits.length)) throw new Error('没有可重命名的位置');
+  const edits = [];
+  for (const group of groups) {
+    if (monaco.editor.getModel(monaco.Uri.parse(group.uri)) !== model) {
+      throw new Error('此次重命名涉及其他文件，未应用任何修改。请先用「查找引用」核对范围');
+    }
+    if (group.version != null && group.version !== version) throw new Error(RENAME_STALE);
+    for (const edit of group.edits) {
+      const textEdit = toMonacoTextEdit(edit);
+      if (!model.validateRange(textEdit.range).equalsRange(textEdit.range) || typeof textEdit.text !== 'string') {
+        throw new Error('重命名位置无效，未应用任何修改');
+      }
+      edits.push({ resource: model.uri, versionId: version, textEdit });
+    }
+  }
+  edits.sort((a, b) => monaco.Range.compareRangesUsingStarts(a.textEdit.range, b.textEdit.range));
+  if (edits.some((edit, i) => i > 0 && monaco.Range.areIntersecting(edits[i - 1].textEdit.range, edit.textEdit.range))) {
+    throw new Error('重命名位置重叠，未应用任何修改');
+  }
+  return { edits };
 }
 
 /**
