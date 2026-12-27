@@ -9,7 +9,7 @@ const PROFILE_TYPES = {
   jfr: { extension: 'jfr', label: 'JFR' },
   flame: { extension: 'html', label: '火焰图' }
 };
-const PROFILER_EVENTS = new Set(['itimer', 'cpu', 'wall']);
+const PROFILER_EVENTS = new Set(['itimer', 'cpu', 'wall', 'alloc', 'lock']);
 
 function requireUniqueDump(rows, directory, windows) {
   const classes = rows.flatMap((item) => Array.isArray(item.dumpedClasses) ? item.dumpedClasses : []);
@@ -61,7 +61,7 @@ async function collectProfile(access, session, type, seconds, event, signal, emi
       if (!/not active|not running|inactive/i.test(profileText(status))) throw new Error('当前 JVM 已在采样或采样状态不可确认');
     }
     const command = type === 'jfr'
-      ? 'jfr start -n ' + name + ' --duration ' + seconds + 's --maxsize 16m -f ' + artifactArgument(location)
+      ? 'jfr start -n ' + name + ' --settings profile --duration ' + seconds + 's --maxsize 16m -f ' + artifactArgument(location)
       : 'profiler start --event ' + event + ' --timeout ' + seconds + ' --file ' + artifactArgument(location) + ' --format flamegraph';
     if (signal.aborted) throw new Error('操作已取消');
     // 启动命令交给 JVM 自行限时。取消或断开时等到该次采集截止，避免停止别人的采样。

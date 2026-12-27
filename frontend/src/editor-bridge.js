@@ -4,7 +4,7 @@ import { IEditorWorkerService } from 'monaco-editor/esm/vs/editor/common/service
 import { MessageController } from 'monaco-editor/esm/vs/editor/contrib/message/browser/messageController.js';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 import { generateJavaMembers, memberOptions } from './java-members.js';
-import { installIdeaEditing, prepareJavaPostfix, prepareJavaSurround, registerDeclarationNavigation,
+import { installIdeaEditing, introduceJavaVariable, prepareJavaPostfix, prepareJavaSurround, prepareJavaTemplate, registerDeclarationNavigation,
   registerMethodNavigation, validLocalName } from './idea-editing.js';
 import 'monaco-editor/esm/vs/editor/contrib/rename/browser/rename.js';
 import 'monaco-editor/esm/vs/editor/contrib/wordHighlighter/browser/wordHighlighter.js';
@@ -1074,6 +1074,7 @@ class MonacoEditorFacade {
     this.languageClient = new JavaLanguageClient(this, (status) => this.statusListener(status));
     this.ideaKeymap = installIdeaEditing(this);
     this.bookmarkMarks = this.editor.createDecorationsCollection();
+    this.recentMarks = this.editor.createDecorationsCollection();
     this.editor.onDidChangeModelContent(event => this.handleModelContentChanged(event));
     this.editor.onDidChangeCursorPosition((event) => {
       if (event && event.position) {
@@ -1441,6 +1442,22 @@ class MonacoEditorFacade {
     }));
   }
 
+  // 使用不可见的跟踪范围，让最近位置随当前草稿的增删移动。
+  trackRecentLocations(entries) {
+    this.recentMarks.set(entries.map(entry => {
+      const line = Math.min(entry.line, this.model.getLineCount());
+      const column = Math.min(entry.column, this.model.getLineMaxColumn(line));
+      return {
+        range: new monaco.Range(line, column, line, column),
+        options: { stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges }
+      };
+    }));
+  }
+
+  recentRanges() {
+    return this.recentMarks.getRanges();
+  }
+
   bookmarkLines() {
     return this.bookmarkMarks.getRanges().map(range => range.startLineNumber);
   }
@@ -1468,6 +1485,104 @@ class MonacoEditorFacade {
   /** 仅更新排版参数，保留模型和撤销历史。 */
   setReadingOptions(options) {
     this.editor.updateOptions(options);
+  }
+
+  prepareNamingStyles() {
+    const { editor, model } = this;
+    const version = model.getVersionId();
+    const initial = editor.getSelections();
+    const files = [
+      ['Camelcase', '小驼峰 · orderItemId'],
+      ['Pascalcase', '大驼峰 · OrderItemId'],
+      ['Snakecase', '下划线 · order_item_id'],
+      ['Kebabcase', '短横线 · order-item-id']
+    ].map(([style, label]) => ({ path: 'editor.action.transformTo' + style, label, searchText: label + ' ' + style }))
+      .filter(row => editor.getAction(row.path));
+    if (!files.length) throw new Error('当前编辑器不支持命名风格转换');
+    const apply = async id => {
+      const current = editor.getSelections();
+      if (model !== this.model || model.isDisposed() || model.getVersionId() !== version ||
+          this.hidden || this.readOnly || current?.length !== initial.length ||
+          initial.some((range, i) => !range.equalsRange(current[i]))) {
+        throw new Error('草稿或选区已变化，请重新选择命名风格');
+      }
+      editor.focus();
+      await editor.getAction(id).run();
+      if (this.model === model && !model.isDisposed() && model.getVersionId() === version) return '未找到需要转换的文本';
+    };
+    return { files, apply };
+  }
+
+  // Monaco 的行尾清理作用于全文。按选区逐段删除，只影响目标行并保留其余位置标记。
+  cleanSelectedLines(first, last, blankLines) {
+    const { model, editor } = this;
+    const edits = [];
+    let count = 0;
+    for (let line = first; line <= last; line++) {
+      const text = model.getLineContent(line);
+      if (blankLines) {
+        if (/[^ \t]/.test(text)) continue;
+        const start = line;
+        while (line < last && !/[^ \t]/.test(model.getLineContent(line + 1))) line++;
+        count += line - start + 1;
+        const range = line < model.getLineCount() ? new monaco.Range(start, 1, line + 1, 1)
+          : new monaco.Range(start > 1 ? start - 1 : 1, start > 1 ? model.getLineMaxColumn(start - 1) : 1,
+            line, model.getLineMaxColumn(line));
+        edits.push({ range, text: '' });
+      } else {
+        let end = text.length;
+        while (end && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+        if (end === text.length) continue;
+        count++;
+        edits.push({ range: new monaco.Range(line, end + 1, line, text.length + 1), text: '' });
+      }
+    }
+    if (!edits.length) return blankLines ? '选中行中没有空白行' : '选中行末尾没有空格或制表符';
+    editor.pushUndoStop();
+    const applied = editor.executeEdits('jarpatch-clean-selection', edits);
+    editor.pushUndoStop();
+    if (!applied) throw new Error('编辑器未能应用清理操作');
+    return blankLines ? '已删除 ' + count + ' 个空白行' : '已清理 ' + count + ' 行末尾的空白';
+  }
+
+  async runEditingAction({ id, lines, writable }) {
+    const { editor, model } = this;
+    if (!model || this.hidden || (writable && this.readOnly)) throw new Error('当前文档不可执行此操作');
+    editor.focus();
+    const selections = editor.getSelections();
+    if (id === 'editor.action.removeBrackets' && selections.length !== 1) throw new Error('移除配对括号时请只保留一个光标');
+    if (id === 'editor.action.insertCursorAtEndOfEachLineSelected' && selections.some(range => range.isEmpty())) {
+      throw new Error('请先选择需要添加光标的文本行');
+    }
+    if (id.startsWith('editor.action.focus') && selections.length < 2) throw new Error('当前只有一个光标');
+    const clean = id === 'trimSelected' || id === 'deleteBlank';
+    const action = editor.getAction(id);
+    if (!action && !clean) throw new Error('当前编辑器未加载该操作');
+    if (!lines) return action.run();
+    // Monaco 空选区默认处理全文。去重还会把结束列为 1 的下一行算入选区。
+    const selection = editor.getSelection();
+    const first = selection.startLineNumber;
+    const last = selection.endLineNumber - (selection.endColumn === 1 ? 1 : 0);
+    if (selections.length !== 1 || selection.isEmpty() || (!clean && last <= first)) {
+      throw new Error(clean ? '请先选中一个连续区域，将处理覆盖的整行' : '请连续选中至少两行，操作将处理选区覆盖的整行');
+    }
+    if (clean) return this.cleanSelectedLines(first, last, id === 'deleteBlank');
+    const deduplicate = id === 'editor.action.removeDuplicateLines';
+    if (deduplicate) editor.setSelection(new monaco.Range(first, 1, last, model.getLineMaxColumn(last)));
+    const before = model.getLineCount();
+    const version = model.getVersionId();
+    await action.run();
+    if (model !== this.model || model.isDisposed()) return;
+    const removed = before - model.getLineCount();
+    const reverse = id === 'editor.action.reverseLines';
+    if (reverse && version === model.getVersionId()) return '行序未变化';
+    if (version === model.getVersionId()) return deduplicate ? '所选行没有重复' : '所选行已按目标顺序排列';
+    const end = last - removed;
+    editor.setSelection(end < model.getLineCount()
+      ? new monaco.Range(first, 1, end + 1, 1)
+      : new monaco.Range(first, 1, end, model.getLineMaxColumn(end)));
+    if (reverse) return '已反转 ' + (last - first + 1) + ' 行';
+    return deduplicate ? '已移除 ' + removed + ' 行重复内容' : '已排序 ' + (last - first + 1) + ' 行';
   }
 
   setIdeaKeymap(enabled) {
@@ -1581,6 +1696,14 @@ class MonacoEditorFacade {
 
   checkExpression(source) {
     return runSourceWorker({ operation: 'javaExpression', source });
+  }
+
+  introduceVariable(active) {
+    return introduceJavaVariable(this, runSourceWorker, active);
+  }
+
+  prepareTemplate() {
+    return prepareJavaTemplate(this);
   }
 
   preparePostfix() {
@@ -1930,7 +2053,7 @@ function detectLanguage(filePath) {
  */
 function createDiffView(container, diff, editPosition = null) {
   const language = detectLanguage(diff.path);
-  const original = monaco.editor.createModel(diff.originalContent ?? '', language);
+  const original = monaco.editor.createModel(diff.originalContent ?? '', diff.originalPath ? detectLanguage(diff.originalPath) : language);
   const modified = diff.liveModel || monaco.editor.createModel(diff.currentContent ?? '', language);
   const editor = monaco.editor.createDiffEditor(container, {
     theme: currentMonacoTheme,
@@ -1970,16 +2093,19 @@ function createDiffView(container, diff, editPosition = null) {
   const previous = addButton('上一处', () => editor.goToDiff('previous'));
   const next = addButton('下一处', () => editor.goToDiff('next'));
   previous.disabled = next.disabled = true;
+  const tabTools = diff.tabComparison && addTabDiffTools(editor, tools, addButton, diff, original, modified,
+    () => updateChanges(null));
   if (editPosition) {
     const edit = addButton('从此处编辑', () => editPosition(editor.getModifiedEditor().getPosition()));
     edit.title = '退出对比并定位到右侧光标所在行列';
   }
   container.before(tools);
-  const changeListener = editor.onDidUpdateDiff(() => {
-    const changes = editor.getLineChanges();
+  function updateChanges(changes) {
     previous.disabled = next.disabled = !changes?.length;
     count.textContent = changes == null ? '正在比较…' : changes.length + ' 处文本差异';
-  });
+    tabTools?.refresh(changes);
+  }
+  const changeListener = editor.onDidUpdateDiff(() => updateChanges(editor.getLineChanges()));
   editor.setModel({ original, modified });
   if (diff.line) {
     editor.getModifiedEditor().setPosition({ lineNumber: diff.line, column: 1 });
@@ -1994,6 +2120,78 @@ function createDiffView(container, diff, editPosition = null) {
       editor.dispose();
       original.dispose();
       if (!diff.liveModel) modified.dispose();
+    }
+  };
+}
+
+// 标签对比仅持有两份临时模型。左右换位时同时交换语言、标签和回到源码的目标。
+function addTabDiffTools(editor, tools, addButton, diff, original, modified, pending) {
+  const actions = diff.tabComparison;
+  const labels = [diff.originalLabel, diff.currentLabel];
+  const views = [editor.getOriginalEditor(), editor.getModifiedEditor()];
+  let left = 0;
+  let descriptions = [];
+  const picker = document.createElement('select');
+  picker.setAttribute('aria-label', '按差异行号跳转');
+  picker.disabled = true;
+  tools.appendChild(picker);
+  function lineLabel(start, end) {
+    if (!end) return '—';
+    return start === end ? String(start) : start + '–' + end;
+  }
+  picker.addEventListener('change', () => {
+    const change = editor.getLineChanges()?.[picker.selectedIndex - 1];
+    if (!change) return;
+    for (const [index, prefix] of ['original', 'modified'].entries()) {
+      const start = change[prefix + 'StartLineNumber'];
+      const end = change[prefix + 'EndLineNumber'];
+      const lineNumber = end ? start : Math.min(start + 1, views[index].getModel().getLineCount());
+      views[index].setPosition({ lineNumber, column: 1 });
+      views[index].revealLineInCenter(lineNumber);
+    }
+  });
+  const toggle = (label, apply) => {
+    const button = addButton(label, () => {
+      const enabled = button.getAttribute('aria-pressed') !== 'true';
+      button.setAttribute('aria-pressed', String(enabled));
+      apply(enabled);
+    });
+    button.setAttribute('aria-pressed', 'false');
+  };
+  addButton('交换两侧', () => {
+    pending();
+    left = 1 - left;
+    actions.swapLabels();
+    editor.updateOptions({ originalAriaLabel: labels[left], modifiedAriaLabel: labels[1 - left] });
+    editor.setModel(left ? { original: modified, modified: original } : { original, modified });
+    editor.revealFirstDiff();
+  });
+  toggle('行内显示', enabled => {
+    editor.updateOptions({ renderSideBySide: !enabled });
+    openLeft.disabled = enabled;
+  });
+  toggle('忽略行首尾空白', enabled => {
+    pending();
+    editor.updateOptions({ ignoreTrimWhitespace: enabled });
+  });
+  toggle('折叠相同内容', enabled => editor.updateOptions({ hideUnchangedRegions: { enabled } }));
+  const openLeft = addButton('定位左侧', () => actions.locate(left, views[0].getPosition()));
+  openLeft.title = '并排显示时，回到左侧文件的光标位置';
+  addButton('定位右侧', () => actions.locate(1 - left, views[1].getPosition()));
+  const copy = addButton('复制差异清单', () => actions.copy([labels[left], labels[1 - left], ...descriptions].join('\n')));
+  copy.disabled = true;
+  return {
+    refresh(changes) {
+      descriptions = (changes || []).map((change, index) => {
+        const kind = !change.originalEndLineNumber ? '新增' : !change.modifiedEndLineNumber ? '删除' : '修改';
+        return (index + 1) + ' · ' + kind + ' · 左 ' + lineLabel(change.originalStartLineNumber, change.originalEndLineNumber) +
+          ' → 右 ' + lineLabel(change.modifiedStartLineNumber, change.modifiedEndLineNumber);
+      });
+      copy.disabled = picker.disabled = !descriptions.length;
+      const options = document.createDocumentFragment();
+      options.appendChild(new Option('选择差异块…'));
+      for (const text of descriptions) options.appendChild(new Option(text));
+      picker.replaceChildren(options);
     }
   };
 }

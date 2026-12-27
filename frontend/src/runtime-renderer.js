@@ -11,8 +11,8 @@
   const tasks = new Map();
   const updates = new Map();
   const logCharacterLimit = 220000;
-  const traceHint = '采集最多 20 秒或 3 次，可切换到请求测试触发方法。';
-  const windowsTraceHint = '采集最多 20 秒或 3 次，可从目标应用的原有入口触发方法。';
+  const traceHint = view('TraceStatus').textContent;
+  const observations = new Set(['trace', 'monitor']);
   const methodAccessLabels = { package: '包可见', unknown: '访问级别未知' };
   const DEFAULT_SSH_PORT = 22;
   const AUTH_METHOD = {
@@ -78,6 +78,7 @@
   let methodChoices = [];
   let logBuffer = '';
   let logFrame = 0;
+  const metrics = window.createRuntimeMetrics({ view, invoke, cancel, selectedTarget, tasks, showError });
   let analysis;
   let integrations;
   let loadedCluster;
@@ -240,7 +241,7 @@
     view('Attach').textContent = existing ? '连接已有 Arthas' : '连接 Arthas';
     view('DetachLabel').textContent = existing ? '断开连接' : '释放 Arthas';
     for (const name of ['EditSource', 'CompareClass']) view(name).hidden = existing || windowsJvm;
-    for (const name of ['TraceMethod', 'Trace', 'CancelTrace', 'TraceStatus']) {
+    for (const name of ['TraceMethod', 'ThresholdField', 'Trace', 'Monitor', 'CancelTrace', 'TraceStatus']) {
       view(name).hidden = existing;
     }
     for (const button of tabs) {
@@ -421,9 +422,14 @@
     }
     for (const name of ['LogSourceKind', 'LogSourceValue']) view(name).disabled = closing || targeting || logActive;
     view('StopLogs').disabled = closing || !logActive;
-    for (const name of ['Search', 'Methods', 'Source', 'Trace']) view(name).disabled = closing || !attached || classActive;
-    for (const name of ['Class', 'Loader', 'Method']) view(name).disabled = closing || !attached || classActive;
-    view('CancelTrace').disabled = closing || tasks.get('classes')?.type !== 'trace';
+    for (const name of ['Search', 'Methods', 'Source', 'Class', 'Loader', 'Method', 'Threshold']) {
+      view(name).disabled = closing || !attached || classActive;
+    }
+    for (const name of ['Trace', 'Monitor']) {
+      view(name).disabled = closing || !attached || classActive || tasks.has('profile');
+    }
+    view('CancelTrace').disabled = closing || !observations.has(tasks.get('classes')?.type);
+    view('DashboardToggle').disabled = closing || !attached || targeting;
     jvmButtons.forEach((button) => { button.disabled = closing || !attached || jvmActive; });
     view('CancelJvm').disabled = closing || !jvmActive;
     view('RefreshPorts').disabled = closing || !hasProcess || windowsJvm || targeting || requestActive;
@@ -601,7 +607,8 @@
     view('Loader').value = '';
     clearClassChoices();
     for (const name of ['ClassOutput', 'JvmOutput', 'Response', 'RequestStatus']) view(name).textContent = '';
-    view('TraceStatus').textContent = view('Provider').value === PROVIDER_TYPE.WINDOWS ? windowsTraceHint : traceHint;
+    view('TraceStatus').textContent = traceHint;
+    metrics.reset();
   }
 
   async function refreshPorts() {
@@ -812,6 +819,8 @@
 
   async function diagnose(type, scope) {
     const isClass = scope === 'classes';
+    const observing = observations.has(type);
+    if (type === 'trace' && !view('Threshold').reportValidity()) return;
     const output = view(isClass ? 'ClassOutput' : 'JvmOutput');
     if (isClass) {
       if (!(await confirmSourceDiscard())) return;
@@ -822,7 +831,9 @@
       action: 'diagnose', ...selectedTarget(), type,
       className: view('Class').value.trim(), loader: view('Loader').value.trim(), method: view('Method').value.trim()
     };
-    if (type === 'trace') {
+    if (type === 'trace') runtimeRequest.thresholdMs = Number(view('Threshold').value);
+    if (observing) {
+      view('ClassChoices').open = false;
       output.textContent = '';
       view('TraceStatus').textContent = '正在启动方法采集…';
     } else {
@@ -831,14 +842,20 @@
     try {
       const result = await invoke(scope, runtimeRequest, (kind, value) => {
         if (kind === 'status') view('TraceStatus').textContent = value;
+        if (kind === 'monitor') metrics.appendMonitor(output, value.monitorDataList);
         if (kind === 'trace') {
-          const block = formatRows([value]);
-          output.textContent = (output.textContent + block + '\n\n').slice(-logCharacterLimit);
+          const raw = formatRows([value]);
+          metrics.appendTrace(output, value, raw.length > logCharacterLimit
+            ? raw.slice(0, logCharacterLimit) + '\n（原始数据过长，已截断）' : raw);
         }
       });
       const rows = type === 'methods' ? result.rows : result;
-      if (type === 'trace') {
-        view('TraceStatus').textContent = rows.matched ? '已结束，采集 ' + rows.matched + ' 次' : '已结束，未捕获目标方法';
+      if (type === 'locks') {
+        output.textContent = metrics.formatLocks(result);
+      } else if (observing) {
+        const count = type === 'monitor' ? rows.matched + ' 期统计' : rows.matched + ' 次调用';
+        view('TraceStatus').textContent = rows.matched ? '已结束，收到 ' + count : '已结束，未捕获符合条件的调用';
+        if (!rows.matched) output.textContent = '未捕获符合条件的调用，请检查触发方式、方法名或耗时阈值。';
       } else if (type === 'source' && rows.find((item) => item.type === 'jad' && item.source)) {
         const source = rows.find((item) => item.type === 'jad').source;
         showSource(source);
@@ -848,7 +865,7 @@
         if (type === 'methods') methodMatches(result);
       }
     } catch (error) {
-      if (type === 'trace') {
+      if (observing) {
         view('TraceStatus').textContent = error.message.includes('操作已取消') ? '已停止采集' : '采集失败';
       } else {
         output.textContent = error.message.includes('操作已取消') ? '已取消查询' : '查询失败';
@@ -858,6 +875,7 @@
   }
 
   function selectTab(name) {
+    if (name !== 'jvm') metrics.pause();
     for (const button of tabs) button.setAttribute('aria-pressed', String(button.dataset.runtimeTab === name));
     for (const pane of panes) pane.hidden = pane.dataset.runtimePane !== name;
     syncSourceScroll();
@@ -866,6 +884,7 @@
   async function close() {
     if (closing || managingSshHosts || choosingSourceArchive || !(await confirmSourceDiscard())) return;
     closing = true;
+    metrics.pause();
     view('Status').textContent = '正在关闭工作台…';
     syncControls();
     try {
@@ -1134,6 +1153,7 @@
       attached = true;
       existingTarget = existing ? result.target : undefined;
       integrations.setAttachment(result);
+      analysis.setFlameSupport(result.flameSupported !== false);
       view('Status').textContent = (existing ? '已连接已有 Arthas' : 'Arthas ' + result.version + ' 已连接') + ' · PID ' + result.pid;
       setConnectionBoxExpanded(false);
       selectTab('classes');
@@ -1148,6 +1168,7 @@
   });
   bind('Detach', async () => {
     if (!(await confirmSourceDiscard())) return;
+    metrics.pause();
     view('Status').textContent = '正在释放 Arthas…';
     let result;
     try {
@@ -1181,6 +1202,7 @@
   bind('ApplySourcePatch', applyOnlineSource);
   bind('RestoreSourcePatch', () => integrations.restoreSourcePatch());
   bind('Trace', () => diagnose('trace', 'classes'));
+  bind('Monitor', () => diagnose('monitor', 'classes'));
   bind('CancelTrace', () => cancel('classes'));
   for (const button of jvmButtons) button.addEventListener('click', () => {
     clearError();

@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://127.0.0.1:18765 ws://127.0.0.1:18765; img-src 'self' data:; object-src 'none'; base-uri 'none'">
   <title>JarPatch Studio</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="bytecode.css">
   <link rel="stylesheet" href="styles-settings.css">
   <link rel="stylesheet" href="styles-help.css">
   <link rel="stylesheet" href="styles-runtime.css">
@@ -267,10 +268,12 @@
           <div class="runtime-row">
             <label>ClassLoader 哈希<input id="runtimeLoader" placeholder="同名类时指定" spellcheck="false"></label>
             <label id="runtimeTraceMethod" class="runtime-grow">方法名<input id="runtimeMethod" spellcheck="false"></label>
+            <label id="runtimeThresholdField" title="仅影响耗时追踪，0 表示不过滤">慢调用阈值（ms）<input id="runtimeThreshold" type="number" min="0" max="19999" step="1" value="0"></label>
             <button id="runtimeTrace" class="tool-btn" type="button">追踪方法耗时</button>
+            <button id="runtimeMonitor" class="tool-btn" type="button" title="统计全部调用，不受耗时阈值影响">方法统计</button>
             <button id="runtimeCancelTrace" class="tool-btn" type="button">停止采集</button>
           </div>
-          <p id="runtimeTraceStatus" class="runtime-muted" role="status">采集最多 20 秒或 3 次，可切换到请求测试触发方法。</p>
+          <p id="runtimeTraceStatus" class="runtime-muted" role="status">耗时追踪最多 20 秒或 3 次，阈值为 0 时不过滤。方法统计涵盖全部调用。</p>
           <details id="runtimeClassChoices" class="runtime-class-choices" hidden>
             <summary id="runtimeClassChoicesTitle">搜索结果</summary>
             <div id="runtimeMethodFilters" class="runtime-row runtime-method-filters" hidden>
@@ -294,7 +297,7 @@
             <p id="runtimeMethodWarning" class="runtime-muted runtime-method-warning" role="status" hidden></p>
             <div id="runtimeClassMatches" class="runtime-matches"></div>
           </details>
-          <pre id="runtimeClassOutput" class="runtime-output" tabindex="0" aria-label="类和方法诊断结果"></pre>
+          <div id="runtimeClassOutput" class="runtime-output" tabindex="0" aria-label="类和方法诊断结果"></div>
         </div>
         <div id="runtimeSourcePanel" class="runtime-source-panel" hidden>
           <div id="runtimeSourceTools" class="runtime-row" hidden>
@@ -308,10 +311,16 @@
       </section>
       <section class="runtime-pane" data-runtime-pane="jvm" aria-label="JVM 检查" hidden>
         <div class="runtime-row">
+          <button id="runtimeDashboardToggle" class="tool-btn runtime-primary" type="button" aria-pressed="false">启动实时仪表盘</button>
           <button class="tool-btn" type="button" data-runtime-diagnose="jvm">JVM 信息</button>
           <button class="tool-btn" type="button" data-runtime-diagnose="threads">忙碌线程与堆栈</button>
           <button class="tool-btn" type="button" data-runtime-diagnose="memory">内存</button>
+          <button class="tool-btn" type="button" data-runtime-diagnose="locks">锁竞争分析</button>
           <button id="runtimeCancelJvm" class="tool-btn" type="button">取消查询</button>
+        </div>
+        <div id="runtimeDashboard" hidden>
+          <div id="runtimeMetrics" class="runtime-metrics"></div>
+          <p id="runtimeDashboardStatus" class="runtime-muted" role="status"></p>
         </div>
         <pre id="runtimeJvmOutput" class="runtime-output" tabindex="0" aria-label="JVM 诊断结果"></pre>
       </section>
@@ -375,12 +384,13 @@
         <div class="runtime-row">
           <label>采集类型<select id="runtimeProfileType"><option value="jfr">JFR</option><option value="flame">火焰图</option></select></label>
           <label>时间（秒）<input id="runtimeProfileSeconds" type="number" min="5" max="30" value="10"></label>
-          <label id="runtimeProfileEventField" hidden>火焰图事件<select id="runtimeProfileEvent"><option value="itimer">CPU 定时器</option><option value="cpu">CPU perf</option><option value="wall">Wall clock</option></select></label>
+          <label id="runtimeProfileEventField" hidden>火焰图事件<select id="runtimeProfileEvent"><option value="itimer">CPU 定时器</option><option value="cpu">CPU perf</option><option value="wall">Wall clock</option><option value="alloc">内存分配</option><option value="lock">锁竞争</option></select></label>
           <button id="runtimeProfile" class="tool-btn runtime-primary" type="button">开始采集</button>
           <button id="runtimeCancelProfile" class="tool-btn" type="button">取消采集</button>
           <button id="runtimeSaveJfr" class="tool-btn" type="button">保存 JFR</button>
           <button id="runtimeSaveFlame" class="tool-btn" type="button">保存火焰图</button>
         </div>
+        <p id="runtimeFlameHint" class="runtime-muted" hidden>Windows 目标 JVM 不支持 Arthas 原生火焰图，可使用 JFR 录制。</p>
         <p id="runtimeProfileStatus" class="runtime-muted" role="status"></p>
         <pre id="runtimeProfileOutput" class="runtime-output" tabindex="0" aria-label="性能采集结果"></pre>
       </section>
@@ -677,12 +687,19 @@
             <dt>IDEA 键位与 Java 模板</dt>
             <dd>默认启用。在「查看」取消「IDEA 键位」可恢复原快捷键，本机会记住选择。保存仍使用 <kbd>Ctrl+S</kbd> 保存当前文件，<kbd>Ctrl+Alt+S</kbd> 全部保存。</dd>
             <dd>在 Java 代码行首输入 <code>sout</code> 打印、<code>psvm</code> 或 <code>main</code> 生成入口、<code>fori</code> 或 <code>iter</code> 生成循环、<code>ifn</code> 或 <code>inn</code> 判断空值。按 <kbd>Tab</kbd> 展开，再用 <kbd>Tab</kbd> 和 <kbd>Shift+Tab</kbd> 切换占位符。还支持 <code>serr</code>、<code>soutv</code>、<code>psf</code>、<code>psfs</code>、<code>psfi</code>。模板和 Java 关键词补全可离线使用。</dd>
+            <dd>在 Java 空白代码行按 <kbd>Ctrl+J</kbd>（macOS 为 <kbd>⌘J</kbd>），或点击「代码操作 → 插入 Java 模板」。可先输入缩写前缀，如 <code>ps</code>。用方向键查看模板预览，回车替换缩写并插入。后缀补全列表也会预览当前表达式的展开结果。</dd>
+            <dt>提取局部变量</dt>
+            <dd>将光标放在 return 返回值、单个局部变量的初始化值或 if 条件中，按 Ctrl+Alt+V（macOS 为 ⌘⌥V）。支持多行表达式，也可选中完整返回语句或单变量声明（含分号）。输入新名称时声明和引用同步变化，按 Tab 完成。请核对变量名和类型。</dd>
             <dt>Java 后缀补全</dt>
             <dd>在独立一行输入 <code>order.getId().sout</code> 后按 <kbd>Tab</kbd>，可展开成 <code>System.out.println(order.getId());</code>。输入 <code>order.nn</code> 并按 Tab 生成非空判断。也可以在表达式末尾选择「代码操作 → 后缀补全」，按名称或用途搜索。</dd>
             <dd>支持 <code>.sout</code>、<code>.serr</code>、<code>.if</code>、<code>.else</code>、<code>.null</code>、<code>.nn</code>、<code>.while</code>、<code>.for</code>、<code>.var</code>、<code>.return</code>、<code>.throw</code>。本地只解析表达式语法，变量类型和名称用 Tab 填写。启用 IDEA 键位后，完整后缀优先响应 Tab，成员补全列表仍可用回车选择。</dd>
-            <dt>按字段生成 Getter、Setter 和构造器</dt>
+            <dd>调试和检查可用 <code>.soutv</code> 打印表达式及值、<code>.assert</code> 断言、<code>.require</code> 校验非空。请勿打印密码、令牌或其他敏感值。Java 断言需在运行时启用。</dd>
+            <dd>控制流程可用 <code>.sync</code> 同步块、<code>.switch</code> 分支、<code>.twr</code> 自动关闭资源、<code>.fori</code> 按次数循环。循环上限只在开始时计算一次。请检查计数变量名、资源类型和异常处理。</dd>
+            <dd>赋值可用 <code>.castvar</code> 强制转换并声明变量、<code>.opt</code> 包装为 Optional（Java 8 及以上）、<code>.field</code> 赋给已有实例字段。</dd>
+            <dt>按字段生成访问器、构造器和对象方法</dt>
             <dd>将光标放在普通 Java 类中，或先选中几行字段声明。按 <kbd>Alt+Insert</kbd>（macOS 为 <kbd>⌘N</kbd>）或点击「代码操作 → 生成代码」。选择生成内容，按名称或类型筛选字段。「全选」「清空」只影响筛选范围内可选的字段，预览包含筛选外仍勾选的字段。</dd>
             <dd>仅处理当前类的实例字段。已有的访问器和 final 字段的 Setter 会跳过。构造器中未初始化的 final 字段必须保留，已初始化的 final 字段不可勾选。清空可选字段后请确认预览中的构造器参数。新增带参构造器时会尽可能保留原有的隐式无参构造能力。</dd>
+            <dd>「equals() 和 hashCode()」按同一组字段成对生成，已有其中一个方法时停止。「toString()」默认跳过名称疑似敏感的字段，全选也不会勾选它们。请检查预览，避免输出隐私数据或循环引用。</dd>
             <dd>点击「应用到草稿」后，程序检查 Java 语法并插入到类末尾，<kbd>Ctrl+Z</kbd> 可一次撤销。生成不依赖 JDT LS。请核对继承关系、父类构造器、泛型和 Lombok 等注解生成的成员，并编译确认。</dd>
             <dt>包围代码与符号重命名</dt>
             <dd>在 Java 源码中选中完整语句行，或将光标放在一个非空行。选择「代码操作 → 包围代码」，输入 if、for、while、try 或 synchronized，回车套用，再用 Tab 填写条件等占位符。可离线使用，请自行核对语句边界和异常处理。</dd>
@@ -704,6 +721,14 @@
             <dd>点击文件路径旁的书签图标标记当前行，再点取消。底部「书签」列出整个项目的标记，输入路径、编号或已打开文件的行内容进行筛选。回车跳转，选中列表项后按 Delete 移除书签。数字 0–9 每个编号只指向一个位置，重新分配会移动原编号。</dd>
             <dd>底部「问题」汇总当前文件的错误、警告和信息，可按来源或消息筛选。F2 和 Shift+F2 在当前文件的问题之间切换，重命名使用 Shift+F6。F8 和 Shift+F8 仍按编译问题列表的筛选结果跨文件跳转。</dd>
             <dd>底部「改动」显示相对导入基线的差异块数量。点击后可按新增、修改、删除或行内容筛选。回车定位，Shift+回车直接查看该处对比。纯删除定位在删除位置后的行，文件末尾删除定位到最后一行。</dd>
+            <dt>编辑菜单与批量行操作</dt>
+            <dd>折叠或展开当前代码块和全文，可直接使用「编辑」菜单。启用矩形列选择后，拖动鼠标可同时编辑多行相同列，点击底部「列选择 ×」退出。显示空白字符会标出空格和制表符，设置保存在本机。</dd>
+            <dd>升序、降序和去重只处理单个连续选区覆盖的整行，至少选择两行。选区结束在下一行第 1 列时不包含该行。去重保留首次出现的行，区分大小写和空白。操作只修改草稿，可一次撤销。</dd>
+            <dt>多光标与匹配跳转</dt>
+            <dd>向上或向下追加光标可在相邻行同步输入。选中多行后可一次添加行尾光标，最后一行只选了一部分时，光标放在选区末尾。追加多个匹配后，跳过当前匹配只移动最后一个选区。切换主光标可在不丢失其他光标的情况下查看目标位置。</dd>
+            <dt>括号、命名和选区清理</dt>
+            <dd>将光标放在括号旁或括号内可选中整对括号及内容。单光标可成对删除括号，保留其中的代码。转换命名风格支持小驼峰、大驼峰、下划线和短横线，仅修改选区或光标下的单词，不联动引用。Java 标识符不能使用短横线。</dd>
+            <dd>反转行序需要连续选中至少两行。清理行尾空白和删除空白行只处理单个选区覆盖的整行，识别空格和制表符。清理也会影响字符串和注释里的文本，请检查修改结果。</dd>
             <dt>专注编辑与缩放</dt>
             <dd>点击底部「专注编辑」暂时隐藏项目栏、文件树、分析和日志，再次点击恢复。项目搜索、手动定位到文件树、打开分析或启动任务时会退出专注模式。在代码区或中文预览中按住 Ctrl 滚动鼠标可调整字号，macOS 也可用 ⌘。两处共用本机字号设置。</dd>
           </dl>
@@ -711,6 +736,22 @@
             <table class="help-table">
               <thead><tr><th>主编辑区操作</th><th>Windows / Linux</th><th>macOS</th></tr></thead>
               <tbody>
+                <tr><td>折叠 / 展开当前代码块（按住 Shift 处理全文）</td><td>Ctrl+小键盘 − / +</td><td>⌘ 小键盘 − / +</td></tr>
+                <tr><td>矩形列选择</td><td>Alt+Shift+Insert</td><td>⌘⇧8</td></tr>
+                <tr><td>显示空白字符</td><td>Ctrl+Alt+Shift+W</td><td>⌘⌥⇧W</td></tr>
+                <tr><td>选中行升序 / 降序</td><td>Ctrl+Alt+Shift+A / Z</td><td>⌘⌥⇧A / Z</td></tr>
+                <tr><td>选中行去重</td><td>Ctrl+Alt+Shift+D</td><td>⌘⌥⇧D</td></tr>
+                <tr><td>向上 / 向下追加光标</td><td>Ctrl+Alt+↑ / ↓</td><td>⌘⌥↑ / ↓</td></tr>
+                <tr><td>选区各行末尾添加光标</td><td>Alt+Shift+I</td><td>⌥⇧I</td></tr>
+                <tr><td>跳过当前匹配</td><td>Alt+K</td><td>⌥K</td></tr>
+                <tr><td>切换主光标</td><td>Ctrl+Alt+Shift+[ / ]</td><td>⌘⌥⇧[ / ]</td></tr>
+                <tr><td>选中配对括号及内容</td><td>Ctrl+Alt+Shift+M</td><td>⌘⌥⇧M</td></tr>
+                <tr><td>移除配对括号</td><td>Ctrl+Alt+Backspace</td><td>⌘⌥⌫</td></tr>
+                <tr><td>反转选中行顺序</td><td>Ctrl+Alt+Shift+R</td><td>⌘⌥⇧R</td></tr>
+                <tr><td>清理选中行尾空白</td><td>Ctrl+Alt+Shift+T</td><td>⌘⌥⇧T</td></tr>
+                <tr><td>删除选区内空白行</td><td>Ctrl+Alt+Shift+B</td><td>⌘⌥⇧B</td></tr>
+                <tr><td>转换命名风格</td><td>Ctrl+Alt+Shift+U</td><td>⌘⌥⇧U</td></tr>
+                <tr><td>与其他标签对比</td><td>Ctrl+Alt+D</td><td>⌘⌥D</td></tr>
                 <tr><td>复制当前行或选区到后面</td><td>Ctrl+D</td><td>⌘D</td></tr>
                 <tr><td>切换单词或选区大小写</td><td>Ctrl+Shift+U</td><td>⌘⇧U</td></tr>
                 <tr><td>切换当前行书签 / 查看项目书签</td><td>F11 / Shift+F11</td><td>F3 / ⌘F3</td></tr>
@@ -727,7 +768,9 @@
                 <tr><td>多选下一个 / 全部匹配项</td><td>Alt+J / Ctrl+Alt+Shift+J</td><td>⌃G / ⌘⌃G</td></tr>
                 <tr><td>替换 / 格式化文件</td><td>Ctrl+R / Ctrl+Alt+L</td><td>⌘R / ⌘⌥L</td></tr>
                 <tr><td>包围 Java 代码</td><td>Ctrl+Alt+T</td><td>⌘⌥T</td></tr>
-                <tr><td>生成访问器或构造器</td><td>Alt+Insert</td><td>⌘N</td></tr>
+                <tr><td>生成访问器、构造器或对象方法</td><td>Alt+Insert</td><td>⌘N</td></tr>
+                <tr><td>提取局部变量</td><td>Ctrl+Alt+V</td><td>⌘⌥V</td></tr>
+                <tr><td>插入 Java 模板</td><td>Ctrl+J</td><td>⌘J</td></tr>
                 <tr><td>选择 Java 后缀补全</td><td>Ctrl+Alt+J</td><td>⌘⌥J</td></tr>
                 <tr><td>重命名符号（离线限局部变量和参数）</td><td>Shift+F6</td><td>⇧F6</td></tr>
                 <tr><td>上一个 / 下一个方法</td><td>Alt+↑ / ↓</td><td>⌃⇧↑ / ↓</td></tr>
@@ -751,7 +794,12 @@
             <dd>点击编辑器上方的任意目录，可在该目录及子目录内快速打开文件。右键点击子包可查找包内 XML。点击「切换到整个项目」会保留当前关键词和行号。</dd>
             <dd>文件浏览器右上角可切换「包路径合并」或折叠所有目录。搜索框按字面匹配已保存的文件名和内容，默认区分大小写。搜索框右侧的「搜索选项」按钮可切换到「仅文件名」或「仅内容」，也可取消勾选「区分大小写」。</dd>
             <dd>路径框可输入目录、归档名或扩展名片段，例如 <code>mapper/</code>、<code>order.jar/</code>、<code>.xml</code>。路径不区分大小写。设置后按回车搜索，最多显示 200 条。收起选项后，按钮上的圆点表示筛选仍生效。「重置选项」保留关键词，点 <code>×</code> 可清空搜索和选项。</dd>
+            <dt>搜索选区与搜索历史</dt>
+            <dd>使用 IDEA 键位时，选中一段简短的单行文本，按 <kbd>Ctrl+Alt+Shift+F</kbd>（macOS 为 <kbd>⌘⌥⇧F</kbd>）直接按现有选项搜索。搜索时可点「取消」，或在搜索框按 Esc 停止等待，保留条件。</dd>
+            <dd>在搜索框按 <kbd>Alt+↑</kbd> 或打开「搜索选项 → 搜索历史」，选择历史记录并回车，恢复关键词、范围、大小写和路径后重搜。仅当前项目会话保留最近 30 组成功查询，可手动清空。</dd>
             <dt>逐条查看项目搜索结果</dt>
+            <dd>在结果内可按路径或预览片段筛选，空格分隔多个关键词。可切换文件名或正文命中、只看已打开文件、按路径或命中数排序。「排除」临时隐藏整个文件，「恢复排除」可撤销。筛选仅覆盖已返回的最多 200 条命中，未保存的修改不参与搜索。</dd>
+            <dd>在结果区按 <kbd>Ctrl+↑/↓</kbd>（macOS 为 <kbd>⌘↑/↓</kbd>）切换文件组。「复制位置」按当前结果顺序复制路径，正文命中附带行列，包括折叠组，不含正文。</dd>
             <dd>结果按文件分组，点击路径可折叠或展开。选择「文件名」可打开文件，选择正文可定位到该行首次命中的原文列。用结果栏的上下箭头或 <kbd>F4</kbd> / <kbd>Shift+F4</kbd> 逐条跳转，包括折叠组内的命中。按 <kbd>Alt+←</kbd> 可回到之前的位置。</dd>
             <dt>从日志跳到源码</dt>
             <dd>点击「快速打开」，输入 <code>OrderService.java:87</code> 或 <code>OrderService.java:87:12</code>，选择目标文件后回车。只输入 <code>:87</code> 可跳到当前文件的第 87 行。也可粘贴一行带源码行号的 Java 异常堆栈。如果同一源码存在于多个包，按列表中的归属路径选择。按 <kbd>Alt+←</kbd> 回到跳转前的位置。未启用 IDEA 键位或当前编辑区没有 Java 参数提示时，<kbd>Ctrl+P</kbd>（macOS 为 <kbd>⌘P</kbd>）仍可快速打开。</dd>
@@ -761,9 +809,17 @@
             <dt>切换已打开的文件</dt>
             <dd>点击标签栏右侧「已打开」，或按 <kbd>Ctrl+E</kbd>（macOS 为 <kbd>⌘E</kbd>）。最近看过的其他文件排在前面，直接回车可切回上一个文件。按路径、文件名或「已固定」「未保存」筛选，用方向键选择后回车。</dd>
             <dd>按 <kbd>Ctrl+Tab</kbd> 或 <kbd>Ctrl+Shift+Tab</kbd> 可按标签顺序循环切换。焦点在标签上时，用左右方向键切换，Home / End 跳到首尾。</dd>
+            <dt>最近位置</dt>
+            <dd>在「查看」中选择「最近位置」，或使用 IDEA 键位 <kbd>Ctrl+Shift+E</kbd>（macOS 为 <kbd>⌘⇧E</kbd>）。再次按快捷键可仅看编辑位置。输入文件名、行号或已打开草稿中的代码，使用方向键预览，回车跳转。</dd>
             <dt>返回上次编辑位置</dt>
             <dd>查阅其他源码后，在「查看」中选择「返回上次编辑位置」，或按 <kbd>Ctrl+Shift+Backspace</kbd>（macOS 为 <kbd>⌘⇧⌫</kbd>）。即使标签已关闭，也会重新打开文件并定位到上次编辑时的行列。按 <kbd>Alt+←</kbd> 可回到跳转前的阅读位置。切换项目会清除这条记录。</dd>
+            <dt>比较两个标签的草稿</dt>
+            <dd>在主编辑区按 <kbd>Ctrl+Alt+D</kbd>（macOS 为 <kbd>⌘⌥D</kbd>），或选「查看 → 与其他标签对比」。当前文件在右侧，回车选择左侧文件。右键其他标签可直接与当前文件对比。要反复比较同一个文件，右键「标记为左侧对比文件」，再右键另一个标签选择「与标记文件对比」。关闭标记标签或切换项目后标记清除。</dd>
+            <dd>两侧使用打开对比时的只读快照，包含未保存草稿。可交换左右、改用行内显示、忽略行首尾空白或折叠相同内容。下拉框按新增、删除、修改列出差异行号，「—」表示该侧没有对应行。「复制差异清单」只复制文件标签、差异类型和行号。点击「定位左侧」或「定位右侧」回到对应光标处。行内模式只支持定位右侧。</dd>
             <dt>固定和整理标签</dt>
+            <dd>右键单击标签，或在标签上按 <kbd>Shift+F10</kbd> 打开菜单。可直接保存指定草稿、复制文件名或相对路径、在同目录快速打开文件，或切换到该文件并在文件树里定位。后台保存遇到磁盘冲突时会保留草稿，请切回该标签保存并查看对比。</dd>
+            <dd>拖动标签，或在标签获得焦点时按 <kbd>Alt+Shift+←/→</kbd> 移动。按文件名或最近访问排序时，固定标签和普通标签分别排序。手动移动也只在同一组内生效。</dd>
+            <dd>右键菜单可关闭左侧、右侧、其他目录或其他已保存标签。数字为可关闭数量，保留当前标签、右键目标、固定标签、草稿和正在处理的文件。按 <kbd>Ctrl+Shift+T</kbd>（macOS 为 <kbd>⌘⇧T</kbd>）逐个恢复，尽量回到原标签位置。</dd>
             <dd>点击文件名旁的图钉，将标签固定到左侧，再点一次取消固定。重新打开同一项目时会恢复固定状态。「查看 → 关闭其他已保存标签」保留当前文件、固定标签和草稿。「查看 → 未保存的文件」可以单独查找草稿。</dd>
             <dd>新开文件后超过 12 个标签时，优先自动关闭最久没看的普通已保存标签。固定标签和草稿会保留。可从「查看 → 最近关闭的标签」找回，或按 <kbd>Ctrl+Shift+T</kbd>（macOS 为 <kbd>⌘⇧T</kbd>）重新打开最近关闭的文件，恢复上次阅读位置。</dd>
             <dt>关闭文件</dt>
@@ -843,21 +899,21 @@
             <dt>Docker 与 Kubernetes 环境</dt>
             <dd>Docker 模式要求 SSH 账号具备 Docker 操作权限；切换到 Kubernetes 模式后，通过该 Linux 主机上的 <code>kubectl</code> 运行，可填写 Context、命名空间、标签选择器、可选调试容器名及远程 <code>kubeconfig</code> 路径（应用容器缺少 shell/JDK 时可借助同 Pod 共享进程命名空间的调试容器）。</dd>
             <dt>连接与释放 Arthas</dt>
-            <dd>固定使用 Arthas 4.3.5 官方完整包并校验 SHA-256。内网无法访问下载站点时，可在「连接配置」选择同版 <code>arthas-bin.zip</code>。诊断结束后点击「释放 Arthas」。若 Windows JVM 仍占用代理 JAR，等目标 JVM 退出后重新加载进程即可回收。</dd>
+            <dd>固定使用 Arthas 4.3.6 官方完整包并校验 SHA-256。内网无法访问下载站点时，可在「连接配置」选择同版 <code>arthas-bin.zip</code>。诊断结束后点击「释放 Arthas」。若 Windows JVM 仍占用代理 JAR，等目标 JVM 退出后重新加载进程即可回收。</dd>
           </dl>
         </section>
 
-        <section data-help-section="help-runtime-diagnose" data-help-keywords="容器日志 实时追踪 类与方法 反编译 热替换 redefine 恢复原class 追踪耗时 trace jvm 线程 内存">
+        <section data-help-section="help-runtime-diagnose" data-help-keywords="容器日志 实时追踪 类与方法 反编译 热替换 redefine 恢复原class 追踪耗时 慢调用阈值 方法统计 monitor trace jvm 线程 内存 仪表盘 锁竞争">
           <h3 id="help-runtime-diagnose" tabindex="-1">日志、反编译与热替换 <span class="help-tag help-tag-runtime">运行时工作台</span></h3>
           <dl>
             <dt>应用日志</dt>
             <dd>容器模式查看容器输出，SSH 宿主机模式填写 systemd 服务单元或日志文件绝对路径。可查看最近 1～1000 行，或实时追踪最多 5 分钟。本机日志可在应用控制台或应用配置的日志文件中查看。</dd>
             <dt>类与方法查询、反编译与耗时追踪</dt>
-            <dd>在「类与方法」输入简单类名（自动模糊匹配）、完整类名（精确匹配）或 <code>*</code> 通配模式点击「搜索已加载的类」，点击搜索结果自动填入完整类名和 ClassLoader 哈希。「查看方法」支持按访问级别（public/protected/包可见/private）和方法类型（Spring HTTP 映射 / Java 接口 / 普通 / 代理类方法）组合筛选。「反编译」以只读方式展示线上源码；「追踪方法耗时」单次最多采集 20 秒或 3 次，启动后可切到「请求测试」触发调用。</dd>
+            <dd>在「类与方法」输入简单类名（自动模糊匹配）、完整类名（精确匹配）或 <code>*</code> 通配模式点击「搜索已加载的类」，点击搜索结果自动填入完整类名和 ClassLoader 哈希。「查看方法」支持按访问级别（public/protected/包可见/private）和方法类型（Spring HTTP 映射 / Java 接口 / 普通 / 代理类方法）组合筛选。「反编译」以只读方式展示线上源码；「追踪方法耗时」只展示超过阈值的调用（0 表示全部），最多 20 秒或 3 次。「方法统计」每 4 秒汇总全部调用，最多 4 期。启动后可切到「请求测试」触发调用。</dd>
             <dt>Docker 容器热替换（在线编辑或上传 class）</dt>
             <dd>连接 Docker 容器的 Arthas 后支持两种热替换方式：① 在「类与方法」点击「反编译并编辑」修改方法体，再点「编译并热替换」并选择对应的本地 Jar/War 解析依赖，工作台使用本地编译 JDK 编译验证、核对运行字节码并备份后执行热替换；② 在「环境与集成 → Docker 容器热替换」直接选择本地同名 <code>.class</code> 备份并替换。两种方式均可点击「恢复原 class」回滚，释放会话时也会尝试恢复。</dd>
             <dt>JVM 检查</dt>
-            <dd>在「JVM 检查」页签一键获取「JVM 信息」「忙碌线程与堆栈」「内存」快照，耗时较长时可点「取消查询」。</dd>
+            <dd>「启动实时仪表盘」可查看进程 CPU、堆、累计 GC 和线程数走势，切换页签会暂停。「锁竞争分析」展示主要持锁线程的栈与 BLOCKED 线程快照。也可查询 JVM 信息、忙碌线程与堆栈或内存，耗时较长时可点「取消查询」。</dd>
           </dl>
           <p class="help-note help-warning"><strong>热替换边界</strong>：基于 JVM 类重定义能力，仅适合修改方法体（单 class 补丁）；新增/删除字段或修改方法签名会被目标 JVM 拒绝。热替换只影响当前运行内存，不会改写容器磁盘上的部署包文件。</p>
         </section>
@@ -872,7 +928,7 @@
             <dt>回归验证</dt>
             <dd>在「回归验证」管理请求集合（支持打开/保存 JSON，自动清理常见鉴权头；本次共用鉴权头填在「本次共用请求头」），支持 <code>status</code>、<code>maxMs</code>、<code>contains</code>、<code>jsonEquals</code>（JSON 指针如 <code>/result/ok</code>）断言。先跑「运行补丁前基线」，再跑「运行补丁后验证」，直观比较状态码、响应体与耗时变化。</dd>
             <dt>性能采集与导出诊断报告</dt>
-            <dd>在「性能采集」录制 5～30 秒的 <strong>JFR</strong> 或 <strong>火焰图</strong>（CPU 定时器 / CPU perf / Wall clock），完成后可保存为文件。点击页签栏右侧「导出诊断报告」可生成结构化 JSON 汇总报告（不含请求体、源码和日志原文）。</dd>
+            <dd>在「性能采集」录制 5～30 秒的 <strong>JFR</strong> 或 <strong>火焰图</strong>（CPU 定时器 / CPU perf / Wall clock / 内存分配 / 锁竞争，Windows 目标不支持火焰图），完成后可保存为文件。点击页签栏右侧「导出诊断报告」可生成结构化 JSON 汇总报告（不含请求体、源码和日志原文）。</dd>
             <dt>环境与集成</dt>
             <dd>提供最多 20 个目标的「多实例检查」、复用当前业务端口的「Spring Boot Actuator」端点读取、「Loki 集中日志」LogQL 查询，以及从系统浏览器打开已有「Arthas Tunnel」控制台。</dd>
           </dl>
@@ -1507,6 +1563,7 @@
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"/></svg>
                 <span class="btn-label">编译</span>
               </button>
+              <button id="bytecodeBtn" class="tool-btn" type="button" aria-haspopup="dialog">字节码</button>
               <button id="patchDirectoryBtn" class="tool-btn" type="button" disabled aria-haspopup="dialog" aria-controls="patchDirectoryDialog">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6m-3-3h6"/></svg>
                 <span class="btn-label">导入补丁目录</span>
@@ -1677,8 +1734,28 @@
                 <label><input id="searchCaseSensitive" type="checkbox" checked> 区分大小写</label>
                 <input id="searchPath" type="search" aria-label="相对路径包含" title="按相对路径片段筛选，不区分大小写" placeholder="路径包含，如 mapper/ 或 .xml">
                 <button id="resetSearchFiltersBtn" type="button" class="tool-btn" disabled>重置选项</button>
+                <button id="searchHistoryBtn" type="button" class="tool-btn" disabled>搜索历史（Alt+↑）</button>
+                <button id="clearSearchHistoryBtn" type="button" class="tool-btn" disabled>清空历史</button>
               </fieldset>
             </div>
+            <template id="searchRefineTemplate">
+              <div class="search-refine">
+                <input type="search" aria-label="筛选返回的结果" placeholder="路径或预览，多词用空格分隔">
+                <select aria-label="命中类型" data-type>
+                  <option value="all">全部命中</option>
+                  <option value="name">仅文件名</option>
+                  <option value="text">仅正文</option>
+                </select>
+                <select aria-label="文件排序" data-sort>
+                  <option value="default">原始顺序</option>
+                  <option value="path">路径升序</option>
+                  <option value="count">命中多优先</option>
+                </select>
+                <label><input type="checkbox">仅已打开</label>
+                <button type="button" class="mini-text-btn" data-restore disabled>恢复排除</button>
+                <button type="button" class="mini-text-btn" data-copy title="复制当前筛选结果的路径和行列，不含正文">复制位置</button>
+              </div>
+            </template>
             <div id="searchResults" class="search-results"></div>
             <div id="fileTree" class="file-tree empty" role="group" aria-label="项目文件，方向键浏览，回车打开，Shift+F10 查看操作">暂无文件</div>
           </aside>
@@ -1714,13 +1791,19 @@
                 <div id="activeFileKind" class="file-kind">可编辑 Java 与文本资源</div>
               </div>
               <div class="editor-actions">
+                <details id="editingTools" class="editor-menu" hidden>
+                  <summary class="editor-btn">编辑</summary>
+                  <div id="editingToolList" class="editor-menu-body"></div>
+                </details>
                 <details id="javaActions" class="editor-menu" hidden>
                   <summary class="editor-btn">代码操作</summary>
                   <div class="editor-menu-body">
                 <button id="methodOutlineBtn" class="editor-btn" type="button" disabled title="当前 Java 文件的方法（Ctrl+Shift+O）">方法大纲</button>
                 <button id="surroundCodeBtn" class="editor-btn" type="button" disabled title="用 if、try 等结构包围选区或当前行">包围代码…</button>
+                <button id="extractVariableBtn" class="editor-btn" type="button" disabled title="将完整表达式提取为局部变量（Ctrl+Alt+V / ⌘⌥V）">提取局部变量</button>
+                <button id="insertTemplateBtn" class="editor-btn" type="button" disabled title="预览并插入 Java 模板（Ctrl+J / ⌘J）">插入 Java 模板…</button>
                 <button id="postfixBtn" class="editor-btn" type="button" disabled title="在单行表达式末尾选择要展开的后缀">后缀补全…</button>
-                <button id="generateMembersBtn" class="editor-btn" type="button" disabled title="选择字段生成 Getter、Setter 或构造器（Alt+Insert / ⌘N）">生成代码…</button>
+                <button id="generateMembersBtn" class="editor-btn" type="button" disabled title="选择字段生成访问器、构造器、equals、hashCode 或 toString（Alt+Insert / ⌘N）">生成代码…</button>
                 <button id="renameSymbolBtn" class="editor-btn" type="button" disabled title="重命名当前文件的符号">重命名符号…</button>
                 <button id="referencesBtn" class="editor-btn" type="button" disabled>查找引用</button>
                 <button id="implementationsBtn" class="editor-btn" type="button" disabled>查找实现</button>
@@ -1744,10 +1827,12 @@
                     <label><input id="followEditorFile" type="checkbox"> 文件树跟随当前文件</label>
                     <label>代码字号 <select id="codeFontSize" aria-label="代码字号"></select></label>
                 <button id="copyFileLocationBtn" class="editor-btn" type="button" aria-keyshortcuts="Control+Alt+C Meta+Alt+C" title="复制可粘贴到快速打开的文件位置（Ctrl+Alt+C / ⌘⌥C）" disabled>复制当前位置</button>
+                <button id="recentLocationsBtn" class="editor-btn" type="button" disabled title="查找最近浏览或编辑的位置（Ctrl+Shift+E / ⌘⇧E）" aria-keyshortcuts="Control+Shift+E Meta+Shift+E">最近位置…</button>
                 <button id="lastEditBtn" class="editor-btn" type="button" disabled title="跳回本项目上次编辑的行列（Ctrl+Shift+Backspace / ⌘⇧⌫）" aria-keyshortcuts="Control+Shift+Backspace Meta+Shift+Backspace">返回上次编辑位置</button>
                 <button id="draftTabsBtn" class="editor-btn" type="button" disabled>未保存的文件<span></span>…</button>
                 <button id="closeOtherSavedTabsBtn" class="editor-btn" type="button" disabled title="保留当前标签、固定标签和草稿，关闭的文件可从最近关闭列表找回">关闭其他已保存标签<span></span></button>
                 <button id="recentTabsBtn" class="editor-btn" type="button" disabled title="查看最近关闭的文件；Ctrl+Shift+T / ⌘⇧T 直接重新打开上一个">最近关闭的标签…</button>
+                <button id="compareTabsBtn" class="editor-btn" type="button" disabled title="比较两个打开的文件，包含未保存草稿（Ctrl+Alt+D / ⌘⌥D）">与其他标签对比…</button>
                 <button id="fileBaselineBtn" class="editor-btn" type="button" disabled>文件改动</button>
                 <button id="unicodePreviewBtn" class="editor-btn" type="button" aria-pressed="false" disabled title="只读预览中文 Unicode 转义字符">
                   <span class="btn-label">中文预览</span>
@@ -1857,6 +1942,7 @@
         <button class="status-action" id="bookmarkListBtn" type="button" aria-haspopup="dialog" title="查看项目书签" hidden>书签</button>
       </div>
       <div class="status-bar-right">
+        <button class="status-action" id="columnModeBtn" type="button" title="退出矩形列选择" hidden>列选择 ×</button>
         <button class="status-action" id="focusEditorBtn" type="button" aria-pressed="false" title="隐藏或恢复项目栏、文件树、分析与日志" hidden>专注编辑</button>
         <span id="statusCursorPos" class="status-item" hidden>行 1, 列 1</span>
         <span id="statusLanguage" class="status-item" hidden>Plain Text</span>
@@ -1889,6 +1975,8 @@
           <option value="getter">Getter</option>
           <option value="setter">Setter</option>
           <option value="constructor">构造器</option>
+          <option value="equality">equals() 和 hashCode()</option>
+          <option value="toString">toString()</option>
         </select>
         <input type="search" id="memberQuery" class="modal-filter-input" placeholder="筛选字段名或类型" aria-label="按名称或类型筛选字段">
         <div class="member-columns">
@@ -1938,6 +2026,11 @@
       <button class="tool-btn" id="closeEditorCompare" value="close">关闭</button>
     </form>
   </dialog>
+  <dialog id="tabActions" aria-labelledby="tabActionName">
+    <strong id="tabActionName"></strong>
+    <div id="tabActionItems"></div>
+    <small>批量关闭保留当前标签、目标标签、固定标签和未保存的草稿。</small>
+  </dialog>
   <dialog id="treeActions" aria-labelledby="treeActionName">
     <strong id="treeActionName"></strong>
     <button type="button" data-tree-action="browse">在此目录快速打开</button>
@@ -1957,6 +2050,7 @@
       <button type="button" data-scope="bookmarks">书签</button>
       <button type="button" data-scope="problems">本文件问题</button>
     </div>
+    <label id="recentLocationFilter" hidden><input type="checkbox" id="recentEditsOnly">仅显示编辑位置</label>
     <div id="pickerFolderBar" hidden>
       <span id="pickerFolderPath"></span>
       <button class="mini-text-btn" id="pickerAllFilesBtn" type="button">切换到整个项目</button>
@@ -1969,6 +2063,7 @@
   </dialog>
   <script src="editor-session.js"></script>
   <script src="editor-workspace.js"></script>
+  <script src="editor-tabs.js"></script>
   <script src="editor-navigation.js"></script>
   <script src="editor-rename.js"></script>
   <script src="editor-members.js"></script>
@@ -1976,9 +2071,50 @@
   <script src="editor-everywhere.js"></script>
   <script src="workbench-logs.js"></script>
   <script src="diff-review.js"></script>
+  <dialog id="bcLab" aria-labelledby="bcTitle">
+    <header><strong id="bcTitle">字节码工作台</strong><span id="bcTarget"></span><button id="bcClose" class="tool-btn">关闭</button></header>
+    <section>
+      <aside>
+        <input id="bcQuery" placeholder="类名、调用、字段或常量" aria-label="字节码搜索">
+        <div><button data-bc="CLASSES">查类</button><button data-bc="SEARCH">查引用和成员</button></div>
+        <div id="bcResults"></div>
+        <button data-bc="BUNDLE">导出类与资源补丁集</button>
+        <button id="bcBridge">MCP 与插件管理</button>
+        <button id="bcPending" hidden>查看 MCP 方法候选</button>
+        <button id="bcImport">导入 .jpatch</button><input type="file" id="bcFile" accept=".jpatch" hidden>
+      </aside>
+      <article>
+        <nav>
+          <button data-bc="INSPECT">结构与指令</button><button data-bc="MISSING">缺失依赖</button><button data-bc="CFR">CFR</button>
+          <button data-bc="VINEFLOWER">Vineflower</button><button data-bc="COMPARE">源码对比</button><button data-bc="DIFF">与原包比较</button>
+          <button data-bc="GRADE">双引擎试编译</button><button id="bcOpen">主编辑器打开</button>
+          <button data-bc="SNAPSHOT">导出 MCP 快照</button><button data-bc="EXPORT">导出补丁</button>
+        </nav>
+        <nav><select id="bcMethod" aria-label="方法"></select><button id="bcUp">上游调用</button><button id="bcDown">下游调用</button>
+          <button id="bcJava">Java 方法体</button><button id="bcEdit">Javassist 方法体</button><button id="bcRestore">恢复原方法</button>
+          <button id="bcCompile">试编译</button><button data-bc="ASSIST" title="先正常编译，失败时尝试生成占位类">辅助编译</button>
+          <button id="bcReturn">返回编辑</button><button id="bcReverse">保存逆向补丁</button><button id="bcApply">应用候选</button>
+        </nav>
+        <pre id="bcStatus" role="status"></pre>
+        <textarea id="bcSource" aria-label="候选源码" spellcheck="false" wrap="off" hidden></textarea>
+        <pre id="bcOutput"></pre><div id="bcDiff" hidden></div>
+      </article>
+    </section>
+  </dialog>
+  <dialog id="bcManager" aria-labelledby="bcManagerTitle">
+    <header><strong id="bcManagerTitle">MCP 与分析插件</strong><button id="bcDismiss">关闭</button></header>
+    <p>实时模式仅开放当前项目。客户端可查询类和引用，试编译需另行确认。切换项目、退出登录或变更插件开关将终止授权。</p>
+    <button id="bcConnect">启用实时访问</button> <button id="bcDisconnect">停止访问</button>
+    <textarea id="bcConfig" readonly aria-label="MCP 客户端配置"></textarea>
+    <header><strong>已安装插件</strong><button id="bcInstall">安装本地 .mjs</button></header>
+    <p>仅启用已审查的插件。插件拥有客户端 Node 进程权限。变更后请重新启用实时访问并重启 MCP 客户端。</p>
+    <div id="bcPlugins"></div><p id="bcFeedback" role="status"></p>
+  </dialog>
   <script src="renderer.js"></script>
+  <script src="bytecode.js"></script>
   <script src="runtime-analysis-renderer.js"></script>
   <script src="runtime-integrations-renderer.js"></script>
+  <script src="runtime-metrics-renderer.js"></script>
   <script src="runtime-renderer.js"></script>
 </body>
 </html>

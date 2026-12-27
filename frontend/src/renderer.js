@@ -27,6 +27,10 @@ const SEARCH_MODE_ALL = 'ALL';
 const SEARCH_OPTIONS_LABEL = '搜索选项';
 // 与后端 JarPatchConstants.SEARCH_MAX_RESULTS 保持一致。
 const PROJECT_SEARCH_LIMIT = 200;
+const SEARCH_HISTORY_LIMIT = 30;
+const SEARCH_HISTORY_TITLE = '项目搜索历史';
+const searchHistory = [];
+let refreshOpenSearchFiles = null;
 const MESSAGE_SAVE_SUCCESS = '保存完成';
 const MESSAGE_SAVE_UNCHANGED = '文件内容未变化，未写入磁盘';
 const MESSAGE_SAVE_FAILED = '保存失败';
@@ -561,6 +565,8 @@ const elements = {
   resetSearchFiltersBtn: document.getElementById('resetSearchFiltersBtn'),
   clearSearchBtn: document.getElementById('clearSearchBtn'),
   searchBtn: document.getElementById('searchBtn'),
+  searchHistoryBtn: document.getElementById('searchHistoryBtn'),
+  clearSearchHistoryBtn: document.getElementById('clearSearchHistoryBtn'),
   searchResults: document.getElementById('searchResults'),
   editorTabStrip: document.getElementById('editorTabStrip'),
   editorTabs: document.getElementById('editorTabs'),
@@ -763,6 +769,13 @@ function releaseInactiveTabs() {
   }
   closeEditorMenus();
   resetJumpHistory();
+  draggedEditorTab = null;
+  comparisonAnchor = null;
+  if (tabActionsMenu.open) tabActionsMenu.close();
+  searchHistory.length = 0;
+  updateSearchHistoryButtons();
+  refreshOpenSearchFiles = null;
+  if (columnMode) setColumnMode(false);
   restoreBookmarks([]);
   setEditorFocusMode(false);
   stopFileBaseline();
@@ -785,6 +798,8 @@ function releaseInactiveTabs() {
  * 重绘编辑器顶部多文件标签栏。
  */
 function renderEditorTabs() {
+  if (!state.openTabs.includes(comparisonAnchor)) comparisonAnchor = null;
+  refreshOpenSearchFiles?.();
   updateTabMenuActions();
   document.getElementById('recentTabsBtn').disabled = !state.closedTabs.length ||
     Boolean(state.taskStarting || state.currentTask || state.savingTabsForCompile);
@@ -812,8 +827,13 @@ function renderEditorTabs() {
     tabBtn.setAttribute('role', 'tab');
     tabBtn.setAttribute('aria-selected', String(active));
     tabBtn.title = tab.path;
+    if (tab === comparisonAnchor) {
+      tabBtn.dataset.compareLeft = 'true';
+      tabBtn.title = '已标记为左侧对比文件 · ' + tab.path;
+    }
     if (fileName !== tab.path.split('/').pop()) tabBtn.dataset.ambiguous = 'true';
     tabBtn.tabIndex = active ? 0 : -1;
+    bindTabActions(tabBtn, tab);
 
     if (tabIsDirty(tab)) {
       const dot = document.createElement('span');
@@ -900,9 +920,9 @@ function groupPinnedTabs() {
   state.openTabs.sort((a, b) => Number(b.pinned) - Number(a.pinned));
 }
 
-function rememberClosedTab(tab) {
+function rememberClosedTab(tab, index = state.openTabs.indexOf(tab)) {
   state.closedTabs.unshift({
-    path: tab.path, kind: tab.kind, encoding: tab.encoding, pinned: tab.pinned,
+    path: tab.path, kind: tab.kind, encoding: tab.encoding, pinned: tab.pinned, index,
     viewState: tab.path === state.currentFilePath ? elements.editor.saveViewState() : tab.viewState
   });
   if (state.closedTabs.length > MAX_RECENTLY_CLOSED_TABS) state.closedTabs.pop();
@@ -915,9 +935,12 @@ function otherSavedTabs() {
 }
 
 function updateTabMenuActions() {
+  refreshEditingTools();
   const { draftTabsBtn, closeOtherSavedTabsBtn } = elements;
   const blocked = Boolean(state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise);
   elements.openTabsBtn.disabled = blocked || !state.openTabs.length;
+  compareTabsBtn.disabled = blocked || state.openTabs.length < 2;
+  recentLocationsBtn.disabled = blocked || !state.currentProject;
   if (!draftTabsBtn.closest('details').open) return;
   document.getElementById('lastEditBtn').disabled = blocked || !lastEditLocation;
   const drafts = state.openTabs.filter(tabIsDirty).length;
@@ -931,9 +954,13 @@ function updateTabMenuActions() {
 
 function releaseSavedTabs(tabs) {
   const closing = new Set(tabs);
+  const previous = state.openTabs;
   state.openTabs = state.openTabs.filter(tab => !closing.has(tab));
-  for (const tab of closing) {
-    rememberClosedTab(tab);
+  // 按从右到左的顺序记录，逐个恢复时先填回靠左的空位。
+  for (let index = previous.length - 1; index >= 0; index--) {
+    const tab = previous[index];
+    if (!closing.has(tab)) continue;
+    rememberClosedTab(tab, index);
     tab.model.dispose();
   }
 }
@@ -941,6 +968,10 @@ function releaseSavedTabs(tabs) {
 function closeOtherSavedTabs() {
   if (workspaceOverlayOpen() || state.taskStarting || state.currentTask || state.savingTabsForCompile || state.currentSavePromise) return;
   const closing = otherSavedTabs();
+  closeSavedTabGroup(closing);
+}
+
+function closeSavedTabGroup(closing) {
   if (!closing.length) return;
   releaseSavedTabs(closing);
   writeEditorSession();
@@ -998,6 +1029,7 @@ async function closeEditorTab(targetPath) {
   }
   if (!state.openTabs.includes(tab) || state.currentSavePromise || state.taskStarting || state.currentTask || state.savingTabsForCompile) return;
   const closingActive = tab.path === state.currentFilePath;
+  if (closingActive) recordRecentLocation(currentLocation());
   rememberClosedTab(tab);
   const closingIndex = state.openTabs.indexOf(tab);
   state.openTabs.splice(closingIndex, 1);
@@ -1210,6 +1242,7 @@ function isJavaSourceFile(filePath) {
  * 根据文件类型、当前预览状态和已启用能力更新编辑器工具栏按钮。
  */
 function updateEditorActionButtons() {
+  refreshEditingTools();
   const hasFile = Boolean(state.currentProject && state.currentFilePath);
   focusEditorBtn.hidden = !hasFile;
   updateBookmarkButtons();
@@ -1233,7 +1266,9 @@ function updateEditorActionButtons() {
   document.getElementById('implementationsBtn').disabled = !javaFile || !state.languageServerReady;
   document.getElementById('methodOutlineBtn').disabled = !javaFile;
   document.getElementById('surroundCodeBtn').disabled = !javaFile || elements.editor.disabled;
+  document.getElementById('extractVariableBtn').disabled = !javaFile || elements.editor.disabled;
   document.getElementById('postfixBtn').disabled = !javaFile || elements.editor.disabled;
+  document.getElementById('insertTemplateBtn').disabled = !javaFile || elements.editor.disabled;
   document.getElementById('generateMembersBtn').disabled = !javaFile || elements.editor.disabled;
   const rename = document.getElementById('renameSymbolBtn');
   rename.disabled = !javaFile || elements.editor.disabled;
@@ -1795,8 +1830,14 @@ function lockWorkspaceControls() {
   elements.unicodePreviewBtn.disabled = true;
   elements.editor.disabled = true;
   document.getElementById('surroundCodeBtn').disabled = true;
+  editingToolsMenu.hidden = true;
+  columnModeBtn.hidden = true;
+  document.getElementById('extractVariableBtn').disabled = true;
   document.getElementById('postfixBtn').disabled = true;
+  document.getElementById('insertTemplateBtn').disabled = true;
   document.getElementById('generateMembersBtn').disabled = true;
+  recentLocationsBtn.disabled = true;
+  compareTabsBtn.disabled = true;
   document.getElementById('renameSymbolBtn').disabled = true;
   for (const id of ['openFilePickerBtn', 'recentTabsBtn', 'lastEditBtn', 'draftTabsBtn', 'closeOtherSavedTabsBtn', 'fileBaselineBtn', 'referencesBtn', 'implementationsBtn', 'methodOutlineBtn', 'saveAllBtn', 'formatDocumentBtn']) {
     document.getElementById(id).disabled = true;
@@ -2910,6 +2951,7 @@ async function selectProject(project) {
   }
   endEditorSession(true);
   elements.appShell.inert = true;
+  window.jarPatch.stopBytecode();
   const projectSessionId = ++state.projectSessionId;
   state.fileOpenRequestId++;
   state.documentSessionId++;
@@ -3029,6 +3071,7 @@ async function deleteProjectHistory(project) {
 function resetCurrentProject() {
   elements.appShell.inert = false;
   endEditorSession();
+  window.jarPatch.stopBytecode();
   state.projectSessionId++;
   state.fileOpenRequestId++;
   state.documentSessionId++;
@@ -3498,6 +3541,7 @@ async function openFile(node, encoding = null, initialViewState = null) {
       }
     }
     const previous = activeTab();
+    if (previous && previous.path !== node.path) recordRecentLocation(currentLocation());
     if (previous) previous.viewState = elements.editor.saveViewState();
     closeUnicodePreview();
     state.documentSessionId++;
@@ -3513,8 +3557,10 @@ async function openFile(node, encoding = null, initialViewState = null) {
     if (!tab) {
       const kind = node.path.startsWith(NESTED_XML_PATH_PREFIX) ? NESTED_XML_KIND : node.kind;
       tab = { path: node.path, kind, pinned: node.pinned === true };
-      state.openTabs.push(tab);
-      if (tab.pinned) groupPinnedTabs();
+      const restoring = state.closedTabs.includes(node) && Number.isInteger(node.index) && node.index >= 0;
+      if (restoring) state.openTabs.splice(Math.min(node.index, state.openTabs.length), 0, tab);
+      else state.openTabs.push(tab);
+      if (tab.pinned || restoring) groupPinnedTabs();
       state.closedTabs = state.closedTabs.filter(entry => entry.path !== tab.path);
     }
     if (contentView) {
@@ -3527,6 +3573,7 @@ async function openFile(node, encoding = null, initialViewState = null) {
     elements.fileEncodingSelect.value = tab.encoding;
     elements.fileEncodingSelect.disabled = isJavaSourceFile(tab.path);
     elements.editor.setReadOnly(tab.readOnly);
+    trackRecentLocations();
     renderBookmarks();
     elements.saveBtn.disabled = tab.readOnly;
     const excess = state.openTabs.length - MAX_OPEN_EDITOR_TABS;
@@ -3562,6 +3609,51 @@ function setProjectSearchDisabled(disabled) {
   elements.searchFilterBtn.disabled = disabled;
   elements.searchOptions.disabled = disabled;
   elements.searchBtn.disabled = disabled;
+  updateSearchHistoryButtons();
+}
+
+function updateSearchHistoryButtons() {
+  elements.searchHistoryBtn.disabled = elements.clearSearchHistoryBtn.disabled =
+    elements.searchInput.disabled || !searchHistory.length;
+}
+
+function rememberProjectSearch(params) {
+  const key = params.toString();
+  const existing = searchHistory.findIndex(item => item.key === key);
+  if (existing >= 0) searchHistory.splice(existing, 1);
+  const mode = [...elements.searchMode.options].find(option => option.value === params.get('mode'));
+  const label = [params.get('keyword'), mode.textContent, params.get('caseSensitive') === 'true' ? '区分大小写' : '忽略大小写',
+    params.get('pathContains')].filter(Boolean).join(' · ');
+  searchHistory.unshift({ key, label, params });
+  if (searchHistory.length > SEARCH_HISTORY_LIMIT) searchHistory.pop();
+  updateSearchHistoryButtons();
+}
+
+function showProjectSearchHistory() {
+  if (elements.searchHistoryBtn.disabled || workspaceOverlayOpen()) return;
+  const session = state.projectSessionId;
+  return showLocationPicker(SEARCH_HISTORY_TITLE, () => ({
+    files: searchHistory.map(({ label, params }) => ({ label, path: params.get('keyword'), searchText: label, params })),
+    hint: '回车恢复关键词、范围、大小写和路径，并重新搜索'
+  }), ({ params }) => {
+    if (session !== state.projectSessionId || elements.searchInput.disabled) return;
+    setEditorFocusMode(false);
+    resetProjectSearch(false);
+    elements.searchInput.value = params.get('keyword');
+    elements.searchMode.value = params.get('mode');
+    elements.searchPath.value = params.get('pathContains');
+    elements.searchCaseSensitive.checked = params.get('caseSensitive') === 'true';
+    updateSearchOptions();
+    elements.searchInput.focus();
+    return searchProject();
+  });
+}
+
+function cancelProjectSearch() {
+  if (!state.searchController) return;
+  resetProjectSearch(false);
+  showSearchMessage('已取消本次请求，按 Enter 重新搜索。');
+  elements.searchInput.focus();
 }
 
 function setSearchOptionsOpen(open) {
@@ -3603,7 +3695,13 @@ async function searchProject() {
   state.selectedSearchResult = null;
   state.lastSearchKeyword = keyword;
   elements.searchResults.setAttribute('aria-busy', 'true');
-  showSearchMessage('正在搜索“' + keyword + '”…');
+  const pending = showSearchMessage('正在搜索“' + keyword + '”…');
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'mini-text-btn';
+  cancel.textContent = '取消';
+  cancel.addEventListener('click', cancelProjectSearch);
+  pending.appendChild(cancel);
   try {
     const params = new URLSearchParams({
       keyword,
@@ -3614,6 +3712,7 @@ async function searchProject() {
     const results = await api(`/api/projects/${state.currentProject.id}/search?${params}`, { signal: controller.signal });
     if (request !== state.searchRequestId) return;
     renderSearchResults(results);
+    rememberProjectSearch(params);
     notify(`${MESSAGE_SEARCH_SUCCESS}：${keyword}，返回 ${results.length} 条结果`, NOTICE_TYPE_SUCCESS);
   } catch (error) {
     if (request !== state.searchRequestId) return;
@@ -3647,6 +3746,7 @@ function highlightSearchPreview(preview, pattern) {
 }
 
 function showSearchMessage(message) {
+  refreshOpenSearchFiles = null;
   const header = document.createElement('div');
   header.className = 'search-results-header';
   const status = document.createElement('span');
@@ -3699,15 +3799,11 @@ function renderSearchResults(results) {
     showSearchMessage('没有匹配项，请检查关键词或调整搜索选项。');
     return;
   }
-  const groups = new Map();
-  for (const result of results) {
-    if (!groups.has(result.path)) groups.set(result.path, []);
-    groups.get(result.path).push(result);
-  }
-  const header = showSearchMessage(`${groups.size} 个文件 · ${results.length} 条`);
+  const header = showSearchMessage('');
   const status = header.querySelector('[role="status"]');
   addSearchNavigation(header);
-  if (groups.size > 1) addSearchGroupToggle(header);
+  addSearchGroupToggle(header);
+  const toggle = header.querySelector('.search-group-toggle');
   if (results.length >= PROJECT_SEARCH_LIMIT) {
     const note = document.createElement('span');
     note.className = 'search-limit-note';
@@ -3716,15 +3812,110 @@ function renderSearchResults(results) {
   }
   const list = document.createElement('div');
   list.className = 'search-results-list';
+  const filters = document.getElementById('searchRefineTemplate').content.firstElementChild.cloneNode(true);
+  const query = filters.querySelector('input[type="search"]');
+  const type = filters.querySelector('[data-type]');
+  const order = filters.querySelector('[data-sort]');
+  const opened = filters.querySelector('input[type="checkbox"]');
+  const restore = filters.querySelector('[data-restore]');
+  const copy = filters.querySelector('[data-copy]');
+  const excluded = new Set();
+  const collapsed = new Set();
+  let visible = [];
+  let openPaths = new Set();
+  elements.searchResults.append(filters, list);
+
+  // 仅整理本次请求返回的命中，不读取草稿或为筛选重新请求项目。
+  function refresh() {
+    for (const group of list.children) {
+      if (group.open) collapsed.delete(group.dataset.path);
+      else collapsed.add(group.dataset.path);
+    }
+    const terms = query.value.trim().toLowerCase().split(/\s+/);
+    const groups = new Map();
+    for (const result of results) {
+      if (excluded.has(result.path) || (opened.checked && !openPaths.has(result.path))) continue;
+      if (type.value !== 'all' && (result.fileNameMatch ? 'name' : 'text') !== type.value) continue;
+      const text = (result.path + ' ' + (result.preview || '')).toLowerCase();
+      if (!terms.every(term => text.includes(term))) continue;
+      if (!groups.has(result.path)) groups.set(result.path, []);
+      groups.get(result.path).push(result);
+    }
+    const rows = [...groups];
+    if (order.value === 'path') rows.sort(([a], [b]) => a.localeCompare(b));
+    if (order.value === 'count') rows.sort((a, b) => b[1].length - a[1].length);
+    visible = rows.flatMap(([, hits]) => hits);
+    if (!visible.includes(state.selectedSearchResult)) state.selectedSearchResult = null;
+    const summary = groups.size + ' 个文件 · ' + visible.length + ' 条' +
+      (visible.length === results.length ? '' : '（共返回 ' + results.length + ' 条）');
+    const current = visible.indexOf(state.selectedSearchResult);
+    status.textContent = current < 0 ? summary : summary + ' · 第 ' + (current + 1) + ' 条';
+    copy.disabled = !visible.length;
+    restore.disabled = !excluded.size;
+    restore.textContent = excluded.size ? '恢复排除 (' + excluded.size + ')' : '恢复排除';
+    toggle.hidden = groups.size < 2;
+    for (const button of header.querySelectorAll('.mini-icon-btn')) button.disabled = !visible.length;
+    const fragment = document.createDocumentFragment();
+    renderSearchGroups(fragment, rows, collapsed, status, summary, path => {
+      excluded.add(path);
+      refresh();
+      query.focus();
+    });
+    list.replaceChildren(fragment);
+    toggle.textContent = list.querySelector('details[open]') ? SEARCH_COLLAPSE_ALL : SEARCH_EXPAND_ALL;
+  }
+
+  refreshOpenSearchFiles = () => {
+    if (!opened.checked) return;
+    const paths = new Set(state.openTabs.map(tab => tab.path));
+    if (paths.size === openPaths.size && [...paths].every(path => openPaths.has(path))) return;
+    openPaths = paths;
+    refresh();
+  };
+  filters.addEventListener('input', () => {
+    if (opened.checked) openPaths = new Set(state.openTabs.map(tab => tab.path));
+    refresh();
+  });
+  restore.addEventListener('click', () => {
+    excluded.clear();
+    refresh();
+    query.focus();
+  });
+  copy.addEventListener('click', async () => {
+    const locations = visible.map(hit => hit.fileNameMatch ? hit.path : [hit.path, hit.lineNumber, hit.columnNumber].join(':'));
+    if (!locations.length) return;
+    try {
+      await navigator.clipboard.writeText(locations.join('\n'));
+      notify('已复制 ' + locations.length + ' 条结果位置', NOTICE_TYPE_SUCCESS);
+    } catch (error) {
+      notify('复制位置失败：' + error.message, NOTICE_TYPE_ERROR);
+    }
+  });
+  refresh();
+}
+
+function renderSearchGroups(list, rows, collapsed, status, summaryText, exclude) {
   const literal = state.lastSearchKeyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(literal, elements.searchCaseSensitive.checked ? 'gu' : 'giu');
   let position = 0;
-  for (const [path, hits] of groups) {
+  for (const [path, hits] of rows) {
     const group = document.createElement('details');
     group.className = 'search-file';
-    group.open = true;
+    group.dataset.path = path;
+    group.open = !collapsed.has(path);
     const summary = document.createElement('summary');
     summary.textContent = `${path}（${hits.length}）`;
+    const hide = document.createElement('button');
+    hide.type = 'button';
+    hide.className = 'mini-text-btn exclude-search-file';
+    hide.textContent = '排除';
+    hide.title = '从本次结果中隐藏 ' + path;
+    hide.setAttribute('aria-label', hide.title);
+    hide.addEventListener('click', event => {
+      event.preventDefault();
+      exclude(path);
+    });
+    summary.prepend(hide);
     group.appendChild(summary);
 
     for (const result of hits) {
@@ -3737,12 +3928,13 @@ function renderSearchResults(results) {
       button.title = `${path} · ${location}\n${result.preview}`;
       button.innerHTML = `<strong>${label}</strong><span>${highlightSearchPreview(result.preview, pattern)}</span>`;
       button.setAttribute('aria-label', button.title);
+      if (result === state.selectedSearchResult) button.setAttribute('aria-current', 'location');
       button.addEventListener('click', () => {
         if (elements.searchInput.disabled) return;
         group.open = true;
         elements.searchResults.querySelector('[aria-current]')?.removeAttribute('aria-current');
         button.setAttribute('aria-current', 'location');
-        status.textContent = `${groups.size} 个文件 · ${number} / ${results.length} 条`;
+        status.textContent = summaryText + ' · 第 ' + number + ' 条';
         button.scrollIntoView({ block: 'nearest' });
         void openSearchResult(result);
       });
@@ -3750,7 +3942,6 @@ function renderSearchResults(results) {
     }
     list.appendChild(group);
   }
-  elements.searchResults.appendChild(list);
 }
 
 async function openSearchResult(result) {
@@ -4648,10 +4839,17 @@ async function compileProject() {
   renderCompileDiagnostics();
   try {
     if (!(await saveAllDrafts(session))) return;
-    const result = await executeTaskOperation(TASK_TYPE_COMPILE, projectId, '开始编译修改过的 Java 文件', (task, signal) => api(`/api/projects/${projectId}/compile`, {
+    const review = await api('/api/projects/' + projectId + '/bytecode', {
+      method: 'POST', body: JSON.stringify({ action: 'PATCHES' })
+    });
+    if (session !== state.projectSessionId) return;
+    if (review.versions.length && !window.confirm('以下类已由独立补丁写回。若本次源码编译生成同名类，将覆盖补丁。继续？\n' +
+        review.versions.slice(0, 20).join('\n') + '\n共 ' + review.versions.length + ' 项')) return;
+    const result = await executeTaskOperation(TASK_TYPE_COMPILE, projectId, '开始编译修改过的 Java 文件', (task, signal) => api('/api/projects/' + projectId + '/compile', {
       method: 'POST',
       signal,
       headers: {
+        'X-Patch-Approval': review.approval,
         'X-Task-Id': task.id
       }
     }));
@@ -4768,6 +4966,11 @@ function forgetReplacedArchiveTabs(treePath) {
   const sourcePrefix = `sources/nested-jars/${archive}/`;
   const belongsToArchive = tab => tab.path.startsWith(xmlPrefix) || tab.path.startsWith(sourcePrefix);
   dropArchiveBookmarks(belongsToArchive);
+  recentLocations = recentLocations.filter(entry => !belongsToArchive(entry));
+  for (const stack of [backLocations, forwardLocations]) {
+    for (let i = stack.length - 1; i >= 0; i--) if (belongsToArchive(stack[i])) stack.splice(i, 1);
+  }
+  refreshJumpButtons();
   if (lastEditLocation && belongsToArchive(lastEditLocation)) lastEditLocation = null;
   const staleTabs = state.openTabs.filter(belongsToArchive);
   state.closedTabs = state.closedTabs.filter(tab => !belongsToArchive(tab));
@@ -5204,6 +5407,7 @@ function updateSearchClearButton() {
  * 清空项目搜索输入和搜索结果列表。
  */
 function resetProjectSearch(clearInput = true) {
+  refreshOpenSearchFiles = null;
   ++state.searchRequestId;
   state.searchController?.abort();
   state.searchController = null;
@@ -5350,6 +5554,7 @@ function closeAllWorkbenchOverlays() {
   if (memberDialog.open) memberDialog.close();
   if (localRenameDialog.open) localRenameDialog.close();
   if (elements.treeActions.open) elements.treeActions.close();
+  if (tabActionsMenu.open) tabActionsMenu.close();
   if (elements.helpDialog.open) elements.helpDialog.close();
   if (state.currentInspection) elements.cancelDecompileBtn.click();
   setMoreToolsOpen(false);
@@ -5543,6 +5748,13 @@ elements.collapseTreeBtn.addEventListener('click', collapseFileTree);
 elements.copyFilePathBtn.addEventListener('click', event => copyCurrentFilePath(event.shiftKey));
 elements.copyFileLocationBtn.addEventListener('click', () => copyCurrentFilePath(true));
 elements.clearSearchBtn.addEventListener('click', clearSearchResults);
+elements.searchHistoryBtn.addEventListener('click', showProjectSearchHistory);
+elements.clearSearchHistoryBtn.addEventListener('click', () => {
+  searchHistory.length = 0;
+  updateSearchHistoryButtons();
+  elements.searchInput.focus();
+  notify('已清空本项目搜索历史', NOTICE_TYPE_INFO);
+});
 elements.searchFilterBtn.addEventListener('click', () => setSearchOptionsOpen(elements.searchOptions.hidden));
 elements.searchOptions.addEventListener('input', () => resetProjectSearch(false));
 elements.searchPath.addEventListener('keydown', event => {
@@ -5896,7 +6108,14 @@ elements.settingsDialog.addEventListener('click', (event) => {
 });
 elements.searchInput.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229) return;
-  if (event.key === 'Enter') {
+  if (event.altKey && event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (elements.searchHistoryBtn.disabled) notify('当前项目还没有搜索历史', NOTICE_TYPE_INFO);
+    else showProjectSearchHistory();
+  } else if (event.key === 'Escape' && state.searchController) {
+    event.preventDefault();
+    cancelProjectSearch();
+  } else if (event.key === 'Enter') {
     event.preventDefault();
     void searchProject();
   } else if (event.key === 'ArrowDown') {
@@ -5915,7 +6134,22 @@ elements.searchResults.addEventListener('toggle', () => {
   if (button.textContent !== label) button.textContent = label;
 }, true);
 elements.searchResults.addEventListener('keydown', (event) => {
-  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  if (event.isComposing || event.keyCode === 229 || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+    const groups = [...elements.searchResults.querySelectorAll('.search-file')];
+    if (!groups.length) return;
+    event.preventDefault();
+    const current = groups.indexOf(event.target.closest('.search-file'));
+    const backward = event.key === 'ArrowUp';
+    const start = current < 0 && backward ? 0 : current;
+    groups[(start + (backward ? -1 : 1) + groups.length) % groups.length].querySelector('summary').focus();
+    return;
+  }
+  if (event.key === 'ArrowDown' && event.target.matches('.search-refine input[type="search"]')) {
+    event.preventDefault();
+    elements.searchResults.querySelector('summary')?.focus();
+    return;
+  }
   const rows = [...elements.searchResults.querySelectorAll('summary, details[open] > button')];
   const index = rows.indexOf(event.target);
   if (index < 0) return;
@@ -5931,19 +6165,23 @@ document.addEventListener('keydown', (event) => {
     stepSearchResult(event.shiftKey);
     return;
   }
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.code === 'KeyF'
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'KeyF'
+      && !event.isComposing && event.keyCode !== 229 && !event.getModifierState('AltGraph')
       && state.currentProject && !elements.searchInput.disabled && !workspaceOverlayOpen()) {
-    event.preventDefault();
-    event.stopPropagation();
-    setEditorFocusMode(false);
     const view = state.unicodePreviewOpen ? state.unicodePreviewView : elements.editor;
     const keyword = view?.getProjectSearchSelection();
+    if (event.altKey && (!ideaKeys.checked || !keyword)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    setEditorFocusMode(false);
     if (keyword && keyword !== elements.searchInput.value) {
       elements.searchInput.value = keyword;
       resetProjectSearch(false);
     }
     elements.searchInput.focus();
     elements.searchInput.select();
+    if (event.altKey) void searchProject();
   }
 }, true);
 
@@ -6035,6 +6273,8 @@ elements.editor.addEventListener('input', event => {
   // 整篇替换会把全部跟踪点推到文末，沿用原行号重新挂载，普通增删则跟随模型。
   if (event.replacedDocument) renderBookmarks();
   else syncBookmarkLines();
+  if (event.replacedDocument) trackRecentLocations();
+  else syncRecentLocations();
   const tab = activeTab();
   rememberEditLocation(tab);
   if (tab && !state.staleCompilePaths.has(tab.path) && state.compileProblems.some(problem => problem.path === tab.path)) {

@@ -60,7 +60,7 @@ done
 mkdir -p "$backend_resource"
 cp "$app_root/backend/target/jarpatch-studio-backend.jar" "$backend_resource/jarpatch-studio-backend.jar"
 
-runtime_modules="java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.sql,java.transaction.xa,java.xml,jdk.crypto.ec,jdk.unsupported,jdk.zipfs"
+runtime_modules="java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.sql,java.transaction.xa,java.xml,jdk.crypto.ec,jdk.jfr,jdk.unsupported,jdk.zipfs"
 jlink --add-modules "$runtime_modules" --strip-debug --no-header-files --no-man-pages --compress=2 --output "$runtime_resource"
 npm --prefix "$frontend_root" run dist:linux
 

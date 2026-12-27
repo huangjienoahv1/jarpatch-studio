@@ -40,7 +40,8 @@ public class CorsConfig implements WebMvcConfigurer {
                 .allowedOrigins(localAccessProperties.getAllowedOrigin(), LOCAL_HTTP_ORIGIN)
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("Content-Type", LocalAccessProperties.TOKEN_HEADER,
-                        LocalAccessProperties.SESSION_HEADER, LocalAccessProperties.TASK_ID_HEADER)
+                        LocalAccessProperties.SESSION_HEADER, LocalAccessProperties.TASK_ID_HEADER,
+                        LocalAccessProperties.PATCH_APPROVAL_HEADER)
                 .maxAge(3600L);
     }
 }

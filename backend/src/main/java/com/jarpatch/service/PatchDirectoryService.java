@@ -18,6 +18,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -51,6 +52,7 @@ public class PatchDirectoryService {
     private static final String STAGING_PREFIX = ".patch-directory-";
     private static final String LOMBOK_RESOURCE = "/patch-compiler/lombok.jar";
     private static final String LOMBOK_STAGING_CONFIG = "config.stopBubbling = true\n";
+    private static final int MAX_LINK_WARNINGS = 10;
     private static final int PROGRESS_STAGE = 15;
     private static final int PROGRESS_COMPILE = 35;
     private static final int PROGRESS_COMMIT = 75;
@@ -135,9 +137,12 @@ public class PatchDirectoryService {
             }
             staging = Files.createTempDirectory(workspaceService.compiledDir(project), STAGING_PREFIX);
             Map<String, TargetFiles> targets = stageFiles(staging, plan, task);
-            compileSources(project, task, staging, targets, plan);
+            List<Path> dependencies = plan.compilerInputs().stageDependencies(staging,
+                    () -> taskService.ensureNotCancelled(task.getId()));
+            compileSources(project, task, staging, targets, plan, dependencies);
             Map<String, Path> outputs = new LinkedHashMap<>();
             targets.forEach((name, target) -> outputs.put(name, target.output()));
+            validateLinks(project, outputs, dependencies, task);
             List<String> paths = collectPaths(project, outputs);
             OperationResult result = new OperationResult();
             result.setTaskId(task.getId());
@@ -181,6 +186,105 @@ public class PatchDirectoryService {
         }
     }
 
+    /** 复核所有暂存产物，覆盖直接导入的 class、javac 生成的内部类和同批跨模块引用。 */
+    private void validateLinks(ProjectRecord project, Map<String, Path> outputs, List<Path> dependencies, TaskRecord task)
+            throws IOException {
+        Path root = workspaceService.extractedDir(project);
+        Path classes = committer.classRoot(project);
+        Path original = workspaceService.projectRoot(project).resolve(JarPatchConstants.WORKSPACE_ORIGINAL_DIR)
+                .resolve(Path.of(project.getOriginalPath()).getFileName());
+        var catalog = new BytecodeCatalog(root, classes, original);
+        var cp = new ArrayList<String>();
+        cp.add(ArchiveService.classpath(root, classes));
+        dependencies.stream().map(Path::toString).forEach(cp::add);
+        var validator = new PatchLinkValidator(String.join(File.pathSeparator, cp));
+        Runnable checkCancelled = () -> taskService.ensureNotCancelled(task.getId());
+        for (var group : outputs.entrySet()) {
+            String archive = PatchDirectoryPlanner.MAIN.equals(group.getKey()) ? BytecodeCatalog.MAIN : group.getKey();
+            for (Path file : committer.collectClassFiles(group.getValue())) {
+                checkCancelled.run();
+                String entry = PatchDirectoryPlanner.entryPath(group.getValue(), file);
+                var key = new BytecodeCatalog.Key(archive, entry.substring(0, entry.length() - PatchDirectoryPlanner.CLASS_SUFFIX.length()));
+                validator.add(key, catalog.optional(key, false), PatchDirectoryPlanner.readBounded(file));
+            }
+        }
+        var warnings = validator.verify(catalog, true, checkCancelled);
+        if (!warnings.isEmpty()) taskService.running(task, PROGRESS_COMMIT, "原有依赖问题共 " + warnings.size()
+                + " 项：" + String.join("，", warnings.stream().limit(MAX_LINK_WARNINGS).toList()));
+    }
+
+    /** 混合补丁在工作台项目锁内复用目录规划器，统一备份 class、资源与 XML 所在子包。 */
+    List<String> applyMixed(ProjectRecord project, Path directory, String confirmation, String taskId,
+                            Map<String, Set<String>> removed, Map<String, FileContentService.ResourceState> resources,
+                            Map<String, byte[]> updates, FileContentService files) throws IOException {
+        var task = taskService.prepare(taskId, project.getId(), TASK_TYPE, MESSAGE_START);
+        Path staging = null;
+        boolean keep = false;
+        try {
+            staging = Files.createTempDirectory(workspaceService.compiledDir(project), STAGING_PREFIX);
+            Map<String, Path> outputs = new LinkedHashMap<>();
+            if (confirmation != null) {
+                var plan = planner.inspect(project, directory.toString(), () -> taskService.ensureNotCancelled(task.getId()));
+                if (!plan.preview().applicable() || !confirmation.equals(plan.preview().confirmation())) {
+                    throw new IllegalArgumentException(PatchDirectoryPlanner.MESSAGE_STALE);
+                }
+                stageFiles(staging, plan, task).forEach((name, group) -> outputs.put(name, group.output()));
+            }
+            var deletes = new ArrayList<String>();
+            for (var group : removed.entrySet()) {
+                for (String entry : group.getValue()) {
+                    Files.delete(outputs.get(group.getKey()).resolve(entry));
+                    deletes.add((PatchDirectoryPlanner.MAIN.equals(group.getKey()) ? CompileService.mainArchivePrefix(project)
+                            : group.getKey() + JarPatchConstants.ARCHIVE_ENTRY_SEPARATOR) + entry);
+                }
+            }
+            List<String> paths = collectPaths(project, outputs);
+            var backup = committer.prepare(project, outputs, removed, staging.resolve("backup"));
+            int index = 0;
+            for (var state : resources.values()) backup.include(state.file(), staging.resolve("resource-" + index++));
+            try {
+                committer.apply(project, outputs, removed, () -> taskService.isCancelled(task.getId()));
+                transactionTemplate.executeWithoutResult(status -> {
+                    artifacts.addPatchArtifacts(project.getId(), paths, clockService.now());
+                    for (String path : deletes) artifacts.removeAddition(project.getId(), path);
+                    for (var entry : resources.entrySet()) {
+                        taskService.ensureNotCancelled(task.getId());
+                        try {
+                            files.writeResource(project, entry.getKey(), entry.getValue(), updates.get(entry.getKey()));
+                        } catch (IOException failure) {
+                            throw new UncheckedIOException(failure);
+                        }
+                    }
+                    taskService.success(task, MESSAGE_SUCCESS);
+                });
+            } catch (RuntimeException | IOException failure) {
+                try {
+                    committer.restore(backup);
+                } catch (RuntimeException | IOException recovery) {
+                    keep = true;
+                    recovery.addSuppressed(failure);
+                    throw new IOException("混合补丁回滚失败，备份保留在 " + staging, recovery);
+                }
+                throw failure;
+            }
+            var result = new ArrayList<>(paths);
+            result.addAll(deletes);
+            result.addAll(resources.keySet());
+            return result;
+        } catch (RuntimeException | IOException failure) {
+            if (!taskService.isCancelled(task.getId())) taskService.failed(task, MESSAGE_FAILED + " " + failure.getMessage());
+            throw failure;
+        } finally {
+            if (!keep && staging != null) {
+                try {
+                    committer.deleteTree(staging);
+                } catch (IOException failure) {
+                    LOGGER.warn("无法清理混合补丁暂存目录 {}", staging, failure);
+                }
+            }
+        }
+    }
+
     /** 将预览文件按写回目标分组，暂存源码时保留 Lombok 配置所依赖的目录层级。 */
     private Map<String, TargetFiles> stageFiles(Path staging, Plan plan, TaskRecord task) throws IOException {
         Map<String, TargetFiles> groups = new LinkedHashMap<>();
@@ -219,7 +323,7 @@ public class PatchDirectoryService {
      * 编译产物通过校验后才移到待提交目录。
      */
     private void compileSources(ProjectRecord project, TaskRecord task, Path staging, Map<String, TargetFiles> groups,
-                                Plan plan)
+                                Plan plan, List<Path> dependencies)
             throws IOException, InterruptedException {
         if (groups.values().stream().allMatch(group -> group.sourceTargets().isEmpty())) {
             return;
@@ -228,8 +332,6 @@ public class PatchDirectoryService {
         JdkCompilerInfo javac = jdkService.findCompiler();
         Path extracted = workspaceService.extractedDir(project);
         String originalClasspath = ArchiveService.classpath(extracted, committer.classRoot(project));
-        List<Path> dependencies = plan.compilerInputs().stageDependencies(staging,
-                () -> taskService.ensureNotCancelled(task.getId()));
         if (!dependencies.isEmpty()) {
             taskService.running(task, PROGRESS_COMPILE, MESSAGE_COMPILE_LIBRARIES + dependencies.size());
         }

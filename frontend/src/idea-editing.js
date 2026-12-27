@@ -49,7 +49,21 @@ const POSTFIX_TEMPLATES = new Map([
   ['for', ['增强 for 循环', value => 'for (${1:Type} ${2:item} : ' + value + ') {\n\t$0\n}']],
   ['var', ['声明局部变量', value => '${1:Type} ${2:name} = ' + value + ';$0']],
   ['return', ['返回结果', value => 'return ' + value + ';$0']],
-  ['throw', ['抛出异常', value => 'throw ' + value + ';$0']]
+  ['throw', ['抛出异常', value => 'throw ' + value + ';$0']],
+  ['soutv', ['打印表达式名称和值', (value, operand, source) => {
+    // 表达式作为标签和代码分别转义，标签内的引号及反斜线不能结束 Java 字符串。
+    const label = SnippetParser.escape(source.replace(/["\\]/g, '\\$&'));
+    return 'System.out.println("' + label + ' = " + (' + value + '));$0';
+  }]],
+  ['assert', ['断言条件成立', value => 'assert ' + value + ';$0']],
+  ['sync', ['同步代码块 synchronized', value => 'synchronized (' + value + ') {\n\t$0\n}']],
+  ['switch', ['按值分支', value => 'switch (' + value + ') {\n\tcase ${1:0}:\n\t\t$0\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}']],
+  ['twr', ['自动关闭资源 try with resources', value => 'try (${1:AutoCloseable} ${2:resource} = ' + value + ') {\n\t$0\n}']],
+  ['castvar', ['强制转换并声明变量', value => '${1:Type} ${2:name} = ($1) (' + value + ');$0']],
+  ['opt', ['包装为 Optional（Java 8+）', value => 'java.util.Optional<${1:Type}> ${2:optional} = java.util.Optional.ofNullable(' + value + ');$0']],
+  ['require', ['校验非空 requireNonNull', value => 'java.util.Objects.requireNonNull(' + value + ');$0']],
+  ['field', ['赋值给实例字段', value => 'this.${1:field} = ' + value + ';$0']],
+  ['fori', ['按次数循环，起始时计算一次上限', value => 'for (int ${1:i} = 0, ${2:limit} = ' + value + '; $1 < $2; $1++) {\n\t$0\n}']]
 ]);
 const SURROUND_TEMPLATES = new Map([
   ['if', 'if (${1:condition}) {\n\t$TM_SELECTED_TEXT\n}$0'],
@@ -275,6 +289,11 @@ function postfixTarget(editor, typed) {
     range: new monaco.Range(lineNumber, start, lineNumber, column + (right[1]?.length || 0)) };
 }
 
+function postfixSnippet(expression, key, syntax) {
+  const value = SnippetParser.escape(expression);
+  return POSTFIX_TEMPLATES.get(key)[1](value, syntax.group ? '(' + value + ')' : value, expression);
+}
+
 function insertPostfix(facade, target, key, syntax) {
   const { editor } = facade;
   const { model, version, position, expression, range } = target;
@@ -284,11 +303,63 @@ function insertPostfix(facade, target, key, syntax) {
     throw new Error('代码或光标已变化，未展开后缀');
   }
   // Java 字符串中的反斜杠、美元符号和花括号不能作为 Monaco 模板指令解释。
-  const value = SnippetParser.escape(expression);
-  const snippet = POSTFIX_TEMPLATES.get(key)[1](value, syntax.group ? '(' + value + ')' : value);
+  const snippet = postfixSnippet(expression, key, syntax);
   editor.focus();
   editor.setSelection(range);
   SnippetController2.get(editor).insert(snippet);
+}
+
+export async function introduceJavaVariable(facade, analyze, active) {
+  const { editor, model } = facade;
+  if (!model || model.getLanguageId() !== 'java' || facade.readOnly || facade.hidden) throw new Error('请打开可编辑的 Java 文件');
+  if (editor.getSelections().length !== 1) throw new Error('提取变量只支持单个选区');
+  const selection = editor.getSelection();
+  const version = model.getVersionId();
+  const plan = await analyze({
+    operation: 'extractJavaVariable', source: model.getValue(), keywords: java.keywords,
+    start: model.getOffsetAt(selection.getStartPosition()), end: model.getOffsetAt(selection.getEndPosition())
+  });
+  if (!active() || model !== facade.model || model.isDisposed() || version !== model.getVersionId() ||
+      facade.readOnly || facade.hidden || editor.getSelections().length !== 1 ||
+      !editor.getSelection().equalsRange(selection)) throw new Error('代码或选区已变化，未提取变量');
+  const escape = SnippetParser.escape;
+  const snippet = escape(plan.type) + ' ${1:' + plan.name + '}' + escape(plan.between) + '$1$0';
+  editor.focus();
+  editor.setSelection(monaco.Range.fromPositions(model.getPositionAt(plan.at), model.getPositionAt(plan.to)));
+  // 原始续行已有完整缩进，禁止模板引擎再次追加当前行的缩进。
+  SnippetController2.get(editor).insert(snippet, { adjustWhitespace: false });
+}
+
+function templateRow(key, description, build) {
+  const label = key + ' · ' + description;
+  return { path: key, label, searchText: label, previewTemplate: () => new SnippetParser().parse(build()).toString() };
+}
+
+export function prepareJavaTemplate(facade) {
+  const { editor, model } = facade;
+  if (!model || model.getLanguageId() !== 'java' || facade.readOnly || facade.hidden) throw new Error('请打开可编辑的 Java 文件');
+  if (editor.getSelections().length !== 1 || !editor.getSelection().isEmpty()) throw new Error('插入模板前请只保留一个光标，选中的代码可用「包围代码」');
+  const position = editor.getPosition();
+  const version = model.getVersionId();
+  const line = model.getLineContent(position.lineNumber);
+  const before = line.slice(0, position.column - 1);
+  const word = javaPrefix(model, position);
+  const prefix = word?.statement ? word.word : '';
+  if ((!prefix && (before.trim() || getStandardTokenTypeAtPosition(model, position) !== TOKEN_CODE)) ||
+      line.slice(position.column - 1).trim()) throw new Error('请在空白代码行或模板缩写末尾插入模板');
+  const files = Array.from(TEMPLATES, ([key, [description, snippet]]) => templateRow(key, description, () => snippet))
+    .filter(row => row.path.startsWith(prefix));
+  if (!files.length) throw new Error('没有匹配该缩写的模板，请在空白行查看全部模板');
+  return {
+    files, hint: '回车插入 · Tab 切换占位符 · Shift+Tab 返回',
+    apply(key) {
+      if (model !== facade.model || model.isDisposed() || model.getVersionId() !== version || facade.readOnly ||
+          facade.hidden || editor.getSelections().length !== 1 || !editor.getSelection().isEmpty() ||
+          !editor.getPosition().equals(position)) throw new Error('代码或光标已变化，未插入模板');
+      editor.focus();
+      SnippetController2.get(editor).insert(TEMPLATES.get(key)[1], { overwriteBefore: prefix.length });
+    }
+  };
 }
 
 export async function prepareJavaPostfix(facade) {
@@ -297,7 +368,7 @@ export async function prepareJavaPostfix(facade) {
   const syntax = await facade.checkExpression(target.expression);
   return {
     files: Array.from(POSTFIX_TEMPLATES, ([key, [description]]) => ({
-      path: key, label: '.' + key + ' · ' + description, searchText: '.' + key + ' ' + description
+      ...templateRow('.' + key, description, () => postfixSnippet(target.expression, key, syntax)), path: key
     })),
     hint: '第 ' + target.position.lineNumber + ' 行 · 回车展开，Tab 填写占位符',
     apply: key => insertPostfix(facade, target, key, syntax)

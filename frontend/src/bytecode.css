@@ -1,0 +1,39 @@
+#bcLab {
+  width: 94vw;
+  height: 90vh;
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 9px;
+}
+#bcLab[open], #bcLab article, #bcLab aside { display: flex; flex-direction: column; gap: 9px; min-height: 0; min-width: 0; }
+#bcLab::backdrop { background: rgb(0 0 0 / 42%); }
+#bcLab header, #bcLab nav, #bcLab aside > div:first-of-type { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#bcLab section { flex: 1; display: grid; grid-template-columns: clamp(210px, 24vw, 380px) minmax(0,1fr); gap: 14px; min-height: 0; }
+#bcLab aside { border-right: 1px solid var(--line); padding-right: 12px; }
+#bcLab button:not(.monaco-editor *) { cursor: pointer; color: var(--text); background: var(--surface); border: 1px solid var(--line); padding: 6px 9px; border-radius: 5px; }
+#bcLab button:disabled { opacity: .48; cursor: default; }
+#bcLab button:enabled:hover, #bcLab #bcApply:enabled { background: var(--accent-soft); color: var(--accent); }
+#bcLab #bcResults button { width: 100%; text-align: left; border: 0; overflow-wrap: anywhere; font: 12px/1.5 var(--font-mono); }
+#bcLab #bcResults button[aria-current] { box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); }
+#bcTarget { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bcMethod { flex: 1; min-width: 140px; max-width: 100%; }
+#bcResults, #bcSource, #bcOutput, #bcDiff { flex: 1; min-height: 0; overflow: auto; margin: 0; }
+#bcStatus { margin: 0; max-height: 22vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); font: 12px/1.55 var(--font-mono); user-select: text; }
+#bcStatus[data-error] { color: var(--danger); }
+#bcSource, #bcOutput { resize: none; padding: 12px; background: var(--editor-bg); color: var(--text); border: 1px solid var(--line); font: 13px/1.65 var(--font-mono); user-select: text; white-space: pre; }
+#bcLab [hidden] { display: none !important; }
+
+#bcManager { width: min(640px, 85vw); border: 1px solid var(--line); border-radius: 10px; padding: 20px; background: var(--surface); color: var(--text); }
+#bcManager::backdrop { background: rgb(0 0 0 / 40%); }
+#bcManager header, #bcPlugins > div { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 6px 0; }
+#bcManager p { color: var(--text-secondary); line-height: 1.65; }
+#bcManager button { cursor: pointer; border: 1px solid var(--line); padding: 6px 12px; border-radius: 5px; color: var(--text); background: var(--surface); }
+#bcManager button:hover { background: var(--accent-soft); }
+#bcConfig { width: 100%; height: 126px; margin: 12px 0; font: 12px/1.5 var(--font-mono); resize: vertical; background: var(--editor-bg); color: var(--text); }
+#bcPlugins span { flex: 1; overflow-wrap: anywhere; }
+#bcLab #bcResults button { white-space: pre-wrap; }
+#bcLab #bcOutput mark { background: var(--accent-soft); color: var(--accent); }
+#bcResults details { margin-left: 10px; padding-left: 6px; border-left: 1px solid var(--line); }
+#bcResults summary { padding: 4px; color: var(--text-secondary); cursor: pointer; font-size: 12px; }

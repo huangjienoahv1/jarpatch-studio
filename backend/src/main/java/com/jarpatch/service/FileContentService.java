@@ -783,6 +783,60 @@ public class FileContentService {
         return view;
     }
 
+    /** 混合补丁中每个资源的原始字节、当前字节与需要统一备份的物理文件。 */
+    record ResourceState(Path file, byte[] baseline, byte[] current, String encoding, boolean nested) {}
+
+    /** 限定为编辑器允许修改的已有资源，阻止路径别名和签名子包写入。 */
+    ResourceState resourceState(ProjectRecord project, String path, String encoding) throws IOException {
+        long limit = Math.min(BytecodeCatalog.MAX_CLASS, projectSettingsService.maxEditableFileBytes(project.getId()));
+        boolean nested = NestedXmlService.isEntryPath(path);
+        Path file;
+        byte[] current;
+        byte[] base;
+        if (nested) {
+            var entry = nestedXmlService.read(project, path, limit);
+            if (entry == null || entry.readOnly()) throw new IOException("子包 XML 不可写 " + path);
+            file = workspaceService.resolveExtracted(project, NestedXmlService.archiveEntryName(path));
+            current = entry.bytes();
+            base = nestedXmlService.readBaseline(project, path, limit);
+        } else {
+            if (!path.startsWith(JarPatchConstants.TREE_EXTRACTED_PREFIX) || path.contains("\\") || path.contains(":")) {
+                throw new IOException("非法资源路径 " + path);
+            }
+            file = resolveEditablePath(project, path);
+            Path root = workspaceService.extractedDir(project).toRealPath();
+            if (fileKindService.detect(file) != FileKind.RESOURCE || !file.toRealPath().startsWith(root)
+                    || !path.equals(JarPatchConstants.TREE_EXTRACTED_PREFIX + PatchDirectoryPlanner.entryPath(root, file.toRealPath()))) {
+                throw new IOException("资源路径不匹配 " + path);
+            }
+            Path baseline = workspaceService.resolveBaseline(project, path);
+            if (Files.size(file) > limit || Files.size(baseline) > limit) throw new IOException("资源超过编辑限制");
+            current = PatchDirectoryPlanner.readBounded(file);
+            base = PatchDirectoryPlanner.readBounded(baseline);
+        }
+        if (base == null) throw new IOException("缺少资源基线 " + path);
+        String charset = encoding == null ? projectSettingsService.defaultEncoding(project.getId()) : normalizeEncoding(encoding);
+        return new ResourceState(file, base, current, readSnapshot(current, charset, encoding != null).charset.name(), nested);
+    }
+
+    /** 工作台已备份物理文件，逐字节保存资源并将修改记录加入调用方的事务。 */
+    void writeResource(ProjectRecord project, String path, ResourceState state, byte[] data) throws IOException {
+        ensureWithinEditableLimit(project, data.length);
+        var updated = readSnapshot(data, state.encoding(), true);
+        boolean original = Arrays.equals(data, state.baseline());
+        if (state.nested()) {
+            nestedXmlService.replace(project, path, state.current(), data, original, () -> { });
+        } else {
+            if (!Arrays.equals(state.current(), PatchDirectoryPlanner.readBounded(state.file()))) throw new FileVersionConflictException();
+            atomicWrite(state.file(), data);
+        }
+        if (original) fileChangeRepository.delete(project.getId(), path);
+        else fileChangeRepository.upsert(project.getId(), path,
+                (state.nested() ? FileKind.NESTED_XML : FileKind.RESOURCE).getCode(),
+                sha256(state.baseline()), updated.hash, updated.charset.name(), clockService.now());
+        projectRepository.touch(project.getId(), clockService.now());
+    }
+
     /**
      * 解析并校验可编辑文件路径。
      *

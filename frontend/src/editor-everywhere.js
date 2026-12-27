@@ -22,6 +22,13 @@ function updateEverywherePreview() {
   const model = row?.line && state.openTabs.find(tab => tab.path === row.path)?.model;
   everywherePreview.replaceChildren();
   everywherePreview.hidden = true;
+  if (row?.previewTemplate) {
+    const code = document.createElement('pre');
+    code.textContent = row.previewTemplate() || '等待填写';
+    everywherePreview.append(code);
+    everywherePreview.hidden = false;
+    return;
+  }
   if (!row?.line || (!model && !row.preview) || model?.isDisposed()) return;
   if (model && row.line > model.getLineCount()) return;
   const first = model ? Math.max(1, row.line - 1) : row.first;
@@ -43,28 +50,45 @@ function everywhereActions() {
     ['openFilePickerBtn', '快速打开文件', 'open file'],
     ['openTabsBtn', '已打开的文件', 'recent tabs'],
     ['recentTabsBtn', '最近关闭的标签', 'reopen closed'],
+    ['recentLocationsBtn', '最近位置', 'recent locations 编辑历史 Ctrl Shift E'],
     ['methodOutlineBtn', '方法大纲', 'structure methods'],
     ['findInEditorBtn', '查找当前文件', 'find 搜索'],
     ['revealFileBtn', '在文件树中定位', 'locate tree'],
     ['fileBaselineBtn', '查看文件改动', 'diff 比较 差异'],
+    ['compareTabsBtn', '与其他标签对比', 'compare tabs diff 对比文件 Ctrl Alt D'],
     ['copyFileLocationBtn', '复制当前位置', 'copy path 路径'],
     ['referencesBtn', '查找引用', 'references usages'],
     ['implementationsBtn', '查找实现', 'implementation'],
     ['renameSymbolBtn', '重命名符号', 'rename'],
-    ['generateMembersBtn', '生成 Getter、Setter 和构造器', 'generate constructor 生成代码 构造方法'],
+    ['generateMembersBtn', '生成 Getter、Setter、构造器和对象方法', 'generate constructor equals hashCode toString 生成代码 构造方法'],
     ['quickFixBtn', '快速修复', 'quick fix'],
     ['surroundCodeBtn', '包围代码', 'surround'],
+    ['extractVariableBtn', '提取局部变量', 'introduce extract variable 重构 Ctrl Alt V'],
     ['postfixBtn', '后缀补全', 'postfix'],
+    ['insertTemplateBtn', '插入 Java 模板', 'live templates snippet Ctrl J'],
     ['unicodePreviewBtn', state.unicodePreviewOpen ? '返回原文' : '中文预览', 'unicode'],
     ['focusEditorBtn', focusEditorBtn.textContent, 'focus 专注编辑'],
     ['settingsBtn', '开发能力设置', 'jdk jdt ai settings'],
     ['helpBtn', '离线帮助', 'help 手册 快捷键']
   ];
-  return entries.flatMap(([id, label, aliases]) => {
+  const actions = entries.flatMap(([id, label, aliases]) => {
     const button = document.getElementById(id);
     if (!button || button.disabled || button.closest('[hidden]')) return [];
     return [{ label, searchText: label + ' ' + aliases, run: () => button.click() }];
   });
+  if (!elements.searchHistoryBtn.disabled) {
+    actions.push({ label: SEARCH_HISTORY_TITLE, searchText: SEARCH_HISTORY_TITLE + ' recent search history', run: showProjectSearchHistory });
+  }
+  if (!editingToolsMenu.hidden) {
+    for (const tool of editingTools) {
+      if (tool.button.disabled) continue;
+      const enabled = tool.button.getAttribute('aria-pressed') === 'true';
+      const label = tool.label + (enabled ? '（已开启）' : '');
+      actions.push({ label, searchText: [label, tool.id, tool.aliases, tool.shortcut.textContent].join(' '),
+        run: () => tool.button.click() });
+    }
+  }
+  return actions;
 }
 
 function openEverywhere(scope = 'all', definition = null) {
@@ -88,6 +112,7 @@ function openEverywhere(scope = 'all', definition = null) {
   ++pickerRequest;
   setPickerFolder('');
   pickerQuery.dataset.mode = 'everywhere';
+  recentFilter.hidden = true;
   pickerQuery.value = definition?.name || '';
   document.getElementById('editorPickerTitle').textContent = '随处搜索';
   everywhereScopes.hidden = false;
@@ -273,6 +298,7 @@ for (const button of scopeButtons) {
   button.addEventListener('click', () => selectEverywhereScope(button.dataset.scope));
 }
 pickerList.addEventListener('change', () => {
+  if (['recent', 'templates'].includes(pickerQuery.dataset.mode)) updateEverywherePreview();
   if (everywhere) {
     everywhere.navigated = true;
     updateEverywherePreview();

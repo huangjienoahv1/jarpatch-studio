@@ -153,6 +153,23 @@ public class CompiledArtifactRepository {
         }
     }
 
+    /** 逆向撤回新增类时移除导出清单，避免后续导出引用已撤回的文件。 */
+    public void removeAddition(String projectId, String path) {
+        jdbcTemplate.update("DELETE FROM patch_artifacts WHERE project_id = ? AND artifact_path = ?", projectId, path);
+        jdbcTemplate.update("DELETE FROM compiled_artifacts WHERE project_id = ? AND artifact_path = ?", projectId, path);
+    }
+
+    /** 只对仍由独立补丁控制的产物请求覆盖确认。源码已接管的记录保留给基线恢复流程。 */
+    public List<String> activePatchPaths(String projectId) {
+        return jdbcTemplate.queryForList("""
+                SELECT p.artifact_path FROM patch_artifacts p
+                WHERE p.project_id = ? AND NOT EXISTS (
+                    SELECT 1 FROM source_artifacts s
+                    WHERE s.project_id = p.project_id AND s.artifact_path = p.artifact_path)
+                ORDER BY p.artifact_path
+                """, String.class, projectId);
+    }
+
     /** 查询已写回的独立目录补丁，作为后续编辑的恢复基线。 */
     public List<String> patchPaths(String projectId) {
         return jdbcTemplate.queryForList("SELECT artifact_path FROM patch_artifacts WHERE project_id = ?",

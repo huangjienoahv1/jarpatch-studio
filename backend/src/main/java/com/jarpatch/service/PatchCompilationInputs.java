@@ -22,7 +22,7 @@ import java.util.jar.JarFile;
 import java.util.regex.Pattern;
 
 /**
- * 读取补丁源码使用的 Lombok 配置及显式编译依赖，并在写回前提供隔离的编译输入。
+ * 读取补丁源码使用的 Lombok 配置及显式依赖，为编译和写回前的引用校验提供隔离副本。
  *
  * @author 黄杰
  */
@@ -38,7 +38,7 @@ record PatchCompilationInputs(Path sourceBase, Map<Path, byte[]> lombokConfigs, 
             "config\\.stopBubbling\\s*=\\s*(true|false)|clear\\s+config\\.stopBubbling", Pattern.CASE_INSENSITIVE);
 
     /**
-     * 收集参与编译的配置和依赖。将路径和内容绑定到预览确认标识，纯字节码补丁不需要编译输入。
+     * 收集编译配置及源码和字节码共用的链接依赖，将路径和内容绑定到预览确认标识。
      */
     static PatchCompilationInputs inspect(Path root, Set<PatchDirectoryPlanner.Input> inputs,
                                           MessageDigest confirmation, Runnable checkCancelled) throws IOException {
@@ -58,8 +58,8 @@ record PatchCompilationInputs(Path sourceBase, Map<Path, byte[]> lombokConfigs, 
             PatchDirectoryPlanner.update(confirmation, config.getKey().toString());
             PatchDirectoryPlanner.update(confirmation, PatchDirectoryPlanner.digest(config.getValue()));
         }
-        List<Dependency> dependencies = inputs.stream().anyMatch(PatchDirectoryPlanner.Input::source)
-                ? collectDependencies(root.resolve(LIBRARY_DIRECTORY), confirmation, checkCancelled) : List.of();
+        // 预编译 class 的链接校验也需要用户提供的外部依赖，和源码编译使用同一份确认摘要。
+        List<Dependency> dependencies = collectDependencies(root.resolve(LIBRARY_DIRECTORY), confirmation, checkCancelled);
         return new PatchCompilationInputs(sourceBase, configs, dependencies);
     }
 

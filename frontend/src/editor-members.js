@@ -29,6 +29,9 @@ function updateMemberPreview() {
   document.getElementById('memberFieldCount').textContent = '已选 ' + selected.size + ' / ' + info.fields.length +
     (memberQuery.value.trim() ? ' · 匹配 ' + count : '');
   const notes = info.staticCount ? ['已忽略 ' + info.staticCount + ' 个静态字段'] : [];
+  if (memberMode.value === 'toString' && info.fields.some(field => field.sensitive)) {
+    notes.push('疑似敏感字段需单独勾选');
+  }
   const hiddenCount = checked.filter(input => input.parentElement.hidden).length;
   if (hiddenCount) notes.push('包含筛选外的 ' + hiddenCount + ' 个已选字段');
   if (!selected.size && memberMode.value === 'constructor') notes.push('未选字段，将生成无参构造器');
@@ -42,7 +45,7 @@ function updateMemberPreview() {
     session.preview = null;
     memberPreview.textContent = '';
     memberApply.disabled = true;
-    const noneAvailable = !memberFields.querySelector('input:enabled') && memberMode.value !== 'constructor';
+    const noneAvailable = !memberFields.querySelector('input:enabled') && ['both', 'getter', 'setter'].includes(memberMode.value);
     memberMessage([noneAvailable ? '没有可生成的访问器，请检查已有方法或切换生成内容' : error.message,
       ...notes].join(' · '), !noneAvailable);
   }
@@ -54,7 +57,8 @@ function filterMemberFields() {
     label.hidden = !label.dataset.search.includes(query);
   }
   const enabled = Boolean(memberFields.querySelector('label:not([hidden]) input:enabled'));
-  document.getElementById('memberSelectAll').disabled = !enabled;
+  document.getElementById('memberSelectAll').disabled =
+    !memberFields.querySelector('label:not([hidden]) input:enabled:not([data-sensitive="true"])');
   document.getElementById('memberSelectNone').disabled = !enabled;
   updateMemberPreview();
 }
@@ -63,6 +67,7 @@ function renderMemberFields() {
   const session = memberSession;
   if (!session?.plan || session.busy) return;
   const fragment = document.createDocumentFragment();
+  session.selection = session.selections.get(memberMode.value) || session.defaultSelection;
   for (const field of session.plan.info.fields) {
     const options = session.plan.memberOptions(field, memberMode.value);
     const label = document.createElement('label');
@@ -75,7 +80,12 @@ function renderMemberFields() {
     const description = document.createElement('span');
     description.textContent = (field.isFinal ? 'final ' : '') + field.type + ' ' + field.name;
     const detail = document.createElement('small');
-    if (memberMode.value === 'constructor') {
+    if (memberMode.value === 'toString') {
+      detail.textContent = field.sensitive ? '疑似敏感字段 · 谨慎输出' : '输出字段值';
+      input.dataset.sensitive = String(field.sensitive);
+    } else if (memberMode.value === 'equality') {
+      detail.textContent = '参与比较和哈希计算';
+    } else if (memberMode.value === 'constructor') {
       detail.textContent = options.required ? '必选 · 尚未赋值' : options.disabled ? '已初始化，不可重复赋值' : '构造器参数';
     } else {
       const labels = [];
@@ -118,7 +128,11 @@ document.getElementById('generateMembersBtn').addEventListener('click', async ()
     title.textContent = '生成代码 · ' + info.className;
     const selected = info.fields.filter(field => field.selected);
     const initial = selected.length ? selected : info.fields;
-    session.selection = new Set(initial.map(field => field.name));
+    session.defaultSelection = new Set(initial.map(field => field.name));
+    session.selections = new Map([
+      ['equality', new Set(session.defaultSelection)],
+      ['toString', new Set(initial.filter(field => !field.sensitive).map(field => field.name))]
+    ]);
     memberMode.value = initial.some(field => !session.plan.memberOptions(field, 'both').disabled)
       ? 'both' : 'constructor';
     memberOptionsPanel.hidden = false;
@@ -145,6 +159,7 @@ for (const [id, checked] of [['memberSelectAll', true], ['memberSelectNone', fal
   document.getElementById(id).addEventListener('click', () => {
     if (!memberSession || memberSession.busy) return;
     for (const input of memberFields.querySelectorAll('label:not([hidden]) input:enabled')) {
+      if (checked && input.dataset.sensitive === 'true') continue;
       input.checked = checked;
       if (checked) memberSession.selection.add(input.value);
       else memberSession.selection.delete(input.value);
@@ -167,6 +182,7 @@ document.getElementById('memberForm').addEventListener('submit', async event => 
   } catch (error) {
     if (memberSession !== session || !memberDialog.open) return;
     session.busy = memberOptionsPanel.inert = false;
+    memberApply.disabled = !memberSessionActive(session);
     memberMessage(error.message, true);
   }
 });

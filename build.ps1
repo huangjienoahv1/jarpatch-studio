@@ -370,6 +370,16 @@ try {
     Remove-BuildDirectory $BackendResourceRoot
     Remove-BuildDirectory $RuntimeResourceRoot
     New-Item -ItemType Directory -Path $BackendResourceRoot -Force | Out-Null
+    # 将独立的 stdio 服务打包为 Node 可直接运行的单文件，避免目标机在线安装依赖。
+    $ExtensionsRoot = Join-Path $ProjectRoot 'extensions'
+    & $Npm --prefix $ExtensionsRoot ci --ignore-scripts
+    if ($LASTEXITCODE -ne 0) { throw "MCP 依赖安装失败，退出码：$LASTEXITCODE" }
+    $McpOutput = Join-Path $BackendResourceRoot 'server.mjs'
+    $McpOptions = @('--platform=node', '--format=esm', '--target=node22', '--bundle', "--outfile=$McpOutput",
+        '--banner:js=import {createRequire as createNodeRequire} from "node:module"; const require=createNodeRequire(import.meta.url);')
+    & (Join-Path $FrontendRoot 'node_modules\@esbuild\win32-x64\esbuild.exe') (Join-Path $ExtensionsRoot 'server.mjs') @McpOptions
+    if ($LASTEXITCODE -ne 0) { throw "MCP 服务打包失败，退出码：$LASTEXITCODE" }
+    Copy-Item -LiteralPath (Join-Path $ExtensionsRoot 'field-writes.mjs') -Destination $BackendResourceRoot
     $PackagedBackend = Join-Path $BackendResourceRoot $BackendArtifactName
     Copy-Item -LiteralPath $BackendArtifact -Destination $PackagedBackend
     if ($NativeBackend) {
@@ -393,6 +403,7 @@ try {
         'java.transaction.xa',
         'java.xml',
         'jdk.crypto.ec',
+        'jdk.jfr',
         'jdk.unsupported',
         'jdk.zipfs'
     ) -join ','

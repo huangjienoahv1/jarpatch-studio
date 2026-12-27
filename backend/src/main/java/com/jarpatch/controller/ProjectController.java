@@ -3,6 +3,7 @@ package com.jarpatch.controller;
 import com.jarpatch.common.ApiResponse;
 import com.jarpatch.common.JarPatchConstants;
 import com.jarpatch.common.SearchMode;
+import com.jarpatch.config.LocalAccessProperties;
 import com.jarpatch.model.AnalysisReport;
 import com.jarpatch.model.DiffReport;
 import com.jarpatch.model.ExportProjectRequest;
@@ -409,6 +410,8 @@ public class ProjectController {
     /**
      * 编译已修改 Java 文件。
      *
+     * @param approval 用户已核对的补丁清单摘要
+     * @param taskId 预创建的编译任务
      * @param projectId 项目 ID
      * @return 编译结果
      * @throws IOException          编译文件读写失败时抛出
@@ -416,9 +419,10 @@ public class ProjectController {
      */
     @PostMapping("/{projectId}/compile")
     public ApiResponse<OperationResult> compile(@PathVariable("projectId") String projectId,
+                                                @RequestHeader(value = LocalAccessProperties.PATCH_APPROVAL_HEADER, required = false) String approval,
                                                 @RequestHeader(value = "X-Task-Id", required = false) String taskId) throws IOException, InterruptedException {
         ProjectRecord project = requireProject(projectId);
-        return ApiResponse.success(compileService.compile(project, taskId));
+        return ApiResponse.success(compileService.compile(project, taskId, approval));
     }
 
     /**

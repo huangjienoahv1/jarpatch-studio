@@ -4,7 +4,7 @@ import { parse } from 'java-parser';
 import { inspectJavaMembers } from './java-members.js';
 import xml from '@prettier/plugin-xml';
 import { applyEdits, format as formatJson, parseTree, printParseErrorCode } from 'jsonc-parser';
-import { checkJavaExpression, offlineJavaMethods, offlineJavaNavigation, validateLocalRename } from './java-syntax.js';
+import { checkJavaExpression, extractJavaVariable, offlineJavaMethods, offlineJavaNavigation, validateLocalRename } from './java-syntax.js';
 
 // JSON 只替换空白，保留大整数、字符串转义、重复键及原始键顺序。
 function formatJsonDocument(source, options) {
@@ -21,6 +21,10 @@ function formatJsonDocument(source, options) {
 self.onmessage = async ({ data }) => {
   try {
     const { source, language, tabSize, insertSpaces, eol } = data;
+    if (data.operation === 'extractJavaVariable') {
+      self.postMessage({ result: extractJavaVariable(source, data.start, data.end, data.keywords) });
+      return;
+    }
     if (data.operation === 'javaClassMembers') {
       self.postMessage({ result: inspectJavaMembers(source, parse(source), data.offset, data.indent, data.selection) });
       return;

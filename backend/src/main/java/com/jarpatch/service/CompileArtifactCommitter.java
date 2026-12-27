@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.zip.ZipFile;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,6 +48,34 @@ public class CompileArtifactCommitter {
     public CompileArtifactCommitter(WorkspaceService workspaceService, ArchiveService archiveService) {
         this.workspaceService = workspaceService;
         this.archiveService = archiveService;
+    }
+
+    /** 确认摘要绑定项目、目标路径与当前 class 字节，防止同一秒内重复应用时旧确认继续生效。 */
+    String patchApproval(ProjectRecord project, List<String> patches) throws IOException {
+        var digest = PatchDirectoryPlanner.sha256();
+        PatchDirectoryPlanner.update(digest, project.getId());
+        Map<String, Set<String>> nested = new LinkedHashMap<>();
+        for (String path : patches.stream().sorted().toList()) {
+            PatchDirectoryPlanner.update(digest, path);
+            int split = path.indexOf(JarPatchConstants.ARCHIVE_ENTRY_SEPARATOR);
+            if (split < 0) {
+                Path file = workspaceService.resolveExtracted(project, path);
+                PatchDirectoryPlanner.update(digest, PatchDirectoryPlanner.digest(PatchDirectoryPlanner.readBounded(file)));
+            } else {
+                nested.computeIfAbsent(path.substring(0, split), k -> new LinkedHashSet<>())
+                        .add(path.substring(split + JarPatchConstants.ARCHIVE_ENTRY_SEPARATOR.length()));
+            }
+        }
+        for (var group : nested.entrySet()) {
+            try (var zip = new ZipFile(workspaceService.resolveExtracted(project, group.getKey()).toFile())) {
+                for (String entry : group.getValue()) {
+                    var item = zip.getEntry(entry);
+                    if (item == null) throw new IOException("补丁目标已不存在 " + entry);
+                    PatchDirectoryPlanner.update(digest, PatchDirectoryPlanner.digest(PatchDirectoryPlanner.readBounded(zip.getInputStream(item))));
+                }
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     /**
@@ -293,6 +323,14 @@ public class CompileArtifactCommitter {
      * 单次编译提交恢复信息，由本服务创建、应用并恢复。
      */
     public static final class CompileCommit {
+
+        /** 资源与 class 共用回滚点，同一嵌套归档只保留应用前的一份。 */
+        void include(Path target, Path backup) throws IOException {
+            if (!originalFiles.containsKey(target)) {
+                Files.copy(target, backup);
+                originalFiles.put(target, backup);
+            }
+        }
 
         private final Map<Path, Path> originalFiles = new LinkedHashMap<>();
         private final Set<Path> newFiles = new LinkedHashSet<>();

@@ -134,3 +134,74 @@ export function checkJavaExpression(source) {
   }
   return { group: Boolean(conditional.children.QuestionMark || binary.Instanceof || binary.unaryExpression.length > 1) };
 }
+
+// 只在同一代码块内紧挨原语句插入，避免改变短路、循环或无花括号分支的求值时机。
+export function extractJavaVariable(source, start, end, keywords) {
+  const invalid = '请选择完整的返回值、单变量初始化值或 if 条件，也可将光标放在表达式内';
+  // 整行选择常带有行首缩进和末尾换行，定位语句前先收窄到有效文本。
+  if (start !== end) {
+    const selected = source.slice(start, end);
+    if (!selected.trim()) throw new Error(invalid);
+    start += selected.length - selected.trimStart().length;
+    end -= selected.length - selected.trimEnd().length;
+  }
+  const tree = parse(source);
+  const path = [];
+  function locate(node) {
+    if (node.location.startOffset > start || node.location.endOffset + 1 < end) return;
+    path.push(node);
+    for (const group of Object.values(node.children)) {
+      for (const child of group) if (child.children) locate(child);
+    }
+  }
+  locate(tree);
+  const ancestors = path.slice().reverse();
+  const block = ancestors.find(node => node.name === 'blockStatement');
+  if (!block || !['block', 'constructorBody'].includes(path[path.indexOf(block) - 2]?.name)) throw new Error(invalid);
+  const statement = block.children.statement?.[0].children;
+  const returned = statement?.statementWithoutTrailingSubstatement?.[0].children.returnStatement?.[0];
+  const local = block.children.localVariableDeclarationStatement?.[0].children.localVariableDeclaration[0].children;
+  const variables = local?.variableDeclaratorList[0].children.variableDeclarator;
+  const text = node => source.slice(node.location.startOffset, node.location.endOffset + 1);
+  let expression;
+  let type;
+  if (returned) {
+    const owner = ancestors.find(node => ['methodDeclaration', 'interfaceMethodDeclaration', 'lambdaExpression',
+      'constructorDeclaration', 'classBody'].includes(node.name));
+    const header = owner?.children.methodHeader?.[0].children;
+    if (!header || header.methodDeclarator[0].children.dims) throw new Error(invalid);
+    type = text(header.result[0]);
+    expression = returned.children.expression?.[0];
+  } else if (variables?.length === 1 && !variables[0].children.variableDeclaratorId[0].children.dims) {
+    // 保留常量表达式资格，例如后续用于 case 标签的 final int。
+    const isFinal = local.variableModifier?.some(modifier => modifier.children.Final);
+    type = (isFinal ? 'final ' : '') + text(local.localVariableType[0]);
+    expression = variables[0].children.variableInitializer?.[0].children.expression?.[0];
+  } else if (statement?.ifStatement) {
+    type = 'boolean';
+    expression = statement.ifStatement[0].children.expression[0];
+  }
+  if (!expression || type === 'void') throw new Error(invalid);
+  const at = block.location.startOffset;
+  const from = expression.location.startOffset;
+  const to = expression.location.endOffset + 1;
+  const indent = source.slice(source.lastIndexOf('\n', at - 1) + 1, at);
+  const value = text(expression);
+  const wholeStatement = (local || returned) && start === at && end === block.location.endOffset + 1;
+  const matches = start === end ? start >= from && start <= to : start === from && end === to;
+  if (!matches && !wholeStatement) throw new Error(invalid);
+  if (!/^[ \t]*$/.test(indent)) throw new Error('请将要提取的语句放在代码块内的独立一行');
+  if (/\binstanceof\b/.test(value)) throw new Error('含 instanceof 的表达式可能声明模式变量，请手动提取');
+  const getter = value.match(/(?:^|\.)(?:get|is)([A-Z][a-zA-Z0-9_]*)\(\)$/)?.[1];
+  const base = getter ? getter[0].toLowerCase() + getter.slice(1) : type === 'boolean' ? 'condition' : 'value';
+  const names = new Set(source.match(/[\p{ID_Continue}$]+/gu));
+  let name = base;
+  for (let index = 1; names.has(name) || keywords.includes(name) || ['null', 'true', 'false'].includes(name); index++) {
+    name = base + index;
+  }
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  // 复核与编辑器插入使用同一段原文，包括续行、注释、文本块及原语句前缀。
+  const between = ' = ' + value + ';' + newline + indent + source.slice(at, from);
+  parse(source.slice(0, at) + type + ' ' + name + between + name + source.slice(to));
+  return { at, to, type, name, between };
+}

@@ -481,6 +481,94 @@
   color: var(--text-secondary);
 }
 
+.runtime-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.runtime-metrics > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--editor-bg);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.runtime-metrics strong {
+  color: var(--text);
+  font-size: 16px;
+}
+
+.runtime-metrics small,
+.runtime-metrics svg {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.runtime-metrics svg {
+  width: 100%;
+  height: 36px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-width: 2;
+}
+
+.runtime-metrics path {
+  vector-effect: non-scaling-stroke;
+}
+
+#runtimeClassOutput > details {
+  margin: 5px 0 14px;
+}
+
+#runtimeClassOutput > details summary {
+  color: var(--accent-dark);
+  cursor: pointer;
+}
+
+.runtime-monitor {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.runtime-monitor th,
+.runtime-monitor td {
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+}
+
+.runtime-monitor th {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.runtime-monitor :is(th, td):nth-child(-n+2) {
+  text-align: left;
+}
+
+.runtime-monitor td:nth-child(2) {
+  white-space: normal;
+  min-width: 140px;
+}
+
+.runtime-monitor-failed td:is(:nth-child(5), :nth-child(7)) {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .runtime-output:empty::before {
   content: "结果显示在此处";
   color: var(--muted);

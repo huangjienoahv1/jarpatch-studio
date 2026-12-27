@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('jarPatch', {
+  manageBytecode: (action, arg) => ipcRenderer.invoke('bytecode:manage', action, arg),
+  stopBytecode: () => ipcRenderer.send('bytecode:stop'),
+  onBytecodeCandidate: listener => ipcRenderer.on('bytecode:candidate', (_, value) => listener(value)),
   openArchive: (jarOnly = false) => ipcRenderer.invoke('dialog:openArchive', jarOnly),
   saveArchive: (defaultName) => ipcRenderer.invoke('dialog:saveArchive', defaultName),
   revealExportFile: (filePath) => ipcRenderer.invoke('export:revealFile', filePath),

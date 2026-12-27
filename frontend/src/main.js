@@ -53,7 +53,8 @@ let backendReady = false;
 const backendLogs = [];
 const developmentServices = new DevelopmentServices();
 const knownRuntimeHostKeys = new Map();
-const runtimeWorkbench = new RuntimeWorkbench({ confirmSshHost: confirmRuntimeSshHost, requestRuntimeSource });
+const runtimeWorkbench = new RuntimeWorkbench({ confirmSshHost: confirmRuntimeSshHost, requestRuntimeSource,
+  resolveJfr: () => path.join(path.dirname(resolveJavaExecutable()), process.platform === 'win32' ? 'jfr.exe' : 'jfr') });
 let runtimeOfflinePackage;
 let runtimePatchFile;
 
@@ -109,10 +110,14 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    bytecodeBridge.stop();
     developmentServices.stopLanguageServer()
       .catch((error) => appendBackendLog('JDTLS', `关闭语言服务器失败：${error.message}`));
     releaseRuntimeWorkbench();
     mainWindow = null;
+  });
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, inPlace, main) => {
+    if (main && !inPlace) bytecodeBridge.stop();
   });
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   return mainWindow;
@@ -312,6 +317,31 @@ function checkExportSender(event) {
   }
 }
 
+const bytecodeBridge = require('./bytecode-bridge').createBridge({
+  folder: path.join(app.getPath('userData'), 'analysis-plugins'),
+  connection: () => ({ base: BACKEND_BASE_URL, token: backendToken, login: activeSessionToken }),
+  async choose() {
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile'], filters: [{ name: '分析插件', extensions: ['mjs'] }] });
+    return result.canceled ? null : result.filePaths[0];
+  },
+  async approve(project, key, method, text) {
+    if (typeof text !== 'string' || text.length > 8000) throw new Error('远程方法体限制 8000 字符');
+    return (await dialog.showMessageBox(mainWindow, { type: 'question', message: '允许 MCP 试编译这个方法体？',
+      detail: [project, key.archive, key.name, method, text].join('\n'), buttons: ['拒绝', '允许试编译'], defaultId: 0, cancelId: 0 })).response === 1;
+  },
+  deliver: request => mainWindow.webContents.send('bytecode:candidate', request)
+});
+
+ipcMain.handle('bytecode:manage', async (event, action, arg) => {
+  checkExportSender(event);
+  const bundled = path.join(process.resourcesPath, 'backend', 'server.mjs');
+  const serverPath = app.isPackaged && fs.existsSync(bundled) ? bundled : path.resolve(__dirname, '../../extensions/server.mjs');
+  return { ...await bytecodeBridge.manage(action, arg), serverPath };
+});
+ipcMain.on('bytecode:stop', event => {
+  if (event.sender === mainWindow?.webContents) bytecodeBridge.stop();
+});
+
 ipcMain.handle('dialog:saveArchive', async (event, defaultName) => {
   checkExportSender(event);
   const session = activeSessionToken;
@@ -401,7 +431,10 @@ ipcMain.handle('auth:setSessionToken', (event, token) => {
     throw new Error('仅允许主窗口同步会话状态');
   }
   const nextToken = typeof token === 'string' ? token.trim() : '';
-  if (activeSessionToken !== nextToken) selectedExportPath = null;
+  if (activeSessionToken !== nextToken) {
+    selectedExportPath = null;
+    bytecodeBridge.stop();
+  }
   activeSessionToken = nextToken;
   return true;
 });

@@ -13,20 +13,26 @@ const { WINDOWS_JVM, windowsProcesses, uploadWindowsArthas, startWindowsArthas, 
   sweepWindowsArthas, windowsArthasListening } = require('./runtime-windows-ssh');
 const { HTTP_METHODS, normalizeSuite, sha256, assertionResults, captureMarker, parseHttpCapture,
   selectCorrelatedLogs } = require('./runtime-validation');
+const { analyzeJfr } = require('./runtime-jfr');
+const { probeCommand, probeResult } = require('./runtime-probes');
 const { collectClass, collectProfile } = require('./runtime-artifacts');
 const { queryLoki, actuatorPath } = require('./runtime-integrations');
 const { readPatch, validatePatch, patchDirectory, patchResult } = require('./runtime-isolated-patch');
 const { JAVA_CLASS, describeRuntimeMethods } = require('./runtime-methods');
 
-const ARTHAS_VERSION = '4.3.5';
-const ARTHAS_SIZE = 17150150;
-const ARTHAS_SHA256 = 'f4ea8e4ab4bb20a9925c21780bfb91331e73968eae881fd89b855cccaad21f1c';
+const ARTHAS_VERSION = '4.3.6';
+const ARTHAS_SIZE = 17208338;
+const ARTHAS_SHA256 = 'ee587dfa745e2374c6f3d96e21ce14d2b2ba3686141349075291864716f2130c';
 const ARTHAS_URL = 'https://github.com/alibaba/arthas/releases/download/arthas-all-' + ARTHAS_VERSION + '/arthas-bin.zip';
 const ARTHAS_USER = 'jarpatch';
 const ARTHAS_DIRECTORY = 'jarpatch-arthas-';
 const WINDOWS_ARTHAS_DIRECTORY = 'jarpatch-win-arthas-';
 const LOG_SECONDS = 300;
 const OBSERVE_SECONDS = 20;
+const MONITOR_INTERVAL = 4;
+const MONITOR_CYCLES = 4;
+const OBSERVATIONS = new Set(['trace', 'monitor', 'line', 'watch']);
+const NO_BLOCKING_THREAD = 'No most blocking thread found!';
 const MAX_PATCH_SOURCE_BYTES = 2 * 1024 * 1024;
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
 const CLASS_SEARCH = /^[A-Za-z_$*][\w$.*]*$/;
@@ -228,20 +234,75 @@ function arthasCommand(request) {
     }
     case 'methods':
     case 'source':
+    case 'lines':
+    case 'line':
+    case 'watch':
+    case 'monitor':
     case 'trace': {
       const name = assertMatch(request.className, JAVA_CLASS, '请输入准确的 Java 类全名');
       const loader = request.loader ? ' -c ' + assertMatch(request.loader, /^[a-f0-9]{1,8}$/i, 'ClassLoader 哈希格式无效') : '';
       if (type === 'methods') return 'sm -d' + loader + ' ' + name;
       if (type === 'source') return 'jad --source-only' + loader + ' ' + name;
       const method = assertMatch(request.method, JAVA_METHOD, '请输入准确的方法名');
-      return 'trace -n 3' + loader + ' ' + name + ' ' + method;
+      // 客户端负责正常中断和清理。链路断开时仍由目标 JVM 限时结束增强任务。
+      const timeout = ' --timeout ' + OBSERVE_SECONDS;
+      if (type === 'lines' || type === 'line' || type === 'watch') return probeCommand(request, name, method, loader, timeout);
+      if (type === 'monitor') {
+        // monitor 的 -c 表示统计周期，类加载器只能使用长选项。
+        const classLoader = loader ? ' --classloader ' + request.loader : '';
+        return 'monitor -c ' + MONITOR_INTERVAL + ' -n ' + MONITOR_CYCLES + timeout + classLoader + ' ' + name + ' ' + method;
+      }
+      const threshold = request.thresholdMs === undefined ? 0 : request.thresholdMs;
+      if (!Number.isSafeInteger(threshold) || threshold < 0 || threshold >= OBSERVE_SECONDS * 1000) {
+        throw new Error('慢调用阈值须为 0 至 ' + (OBSERVE_SECONDS * 1000 - 1) + ' 的整数（毫秒），0 表示不过滤');
+      }
+      const condition = threshold ? " '#cost > " + threshold + "'" : '';
+      return 'trace -n 3' + timeout + loader + ' ' + name + ' ' + method + condition;
     }
     default: throw new Error('未知 JVM 诊断操作');
   }
 }
 
+// 仅读取固定的 JVM 指标。CPU 可能受目标 JVM 或已有代理的命令权限限制。
+async function dashboardSnapshot(read, signal, cumulativeCpu = false) {
+  const attribute = cumulativeCpu ? 'ProcessCpuTime' : 'ProcessCpuLoad';
+  const bean = 'java.lang:type=OperatingSystem';
+  // 两个只读请求独立取样，等二者都结束再刷新，避免串行累加进程核验和网络延迟。
+  const [info, cpu] = await Promise.allSettled([read('jvm'), read('mbean ' + bean + ' ' + attribute)]);
+  if (signal.aborted) throw new Error('操作已取消');
+  if (info.status === 'rejected') throw info.reason;
+  const jvm = info.value.find((row) => row.type === 'jvm')?.jvmInfo;
+  if (!jvm) throw new Error('目标未返回 JVM 指标');
+  const metric = (group, name) => jvm[group]?.find((entry) => entry.name === name)?.value;
+  const heap = metric('MEMORY', 'HEAP-MEMORY-USAGE');
+  const collectors = jvm['GARBAGE-COLLECTORS']?.map((entry) => entry.value) || [];
+  const total = (field) => collectors.length && collectors.every((entry) => Number.isFinite(entry?.[field]) && entry[field] >= 0)
+    ? collectors.reduce((sum, entry) => sum + entry[field], 0) : null;
+  const sample = { heapUsed: heap?.used, heapMax: heap?.max, threads: metric('THREAD', 'COUNT'),
+    gcCount: total('collectionCount'), gcTime: total('collectionTime'), cpu: null, time: Date.now() };
+  if (cpu.status === 'rejected') {
+    sample.cpuError = '进程 CPU 查询失败：' + throwableMessage(cpu.reason).slice(0, 160);
+  } else {
+    const load = cpu.value.find((row) => row.type === 'mbean')?.mbeanAttribute?.[bean]
+      ?.find((item) => item.name === attribute)?.value;
+    if (cumulativeCpu && Number.isFinite(load) && load >= 0) sample.cpuMs = load / 1e6;
+    else if (!cumulativeCpu && Number.isFinite(load) && load >= 0 && load <= 1) sample.cpu = load * 100;
+    else sample.cpuError = '目标未提供进程 CPU 使用率';
+  }
+  return sample;
+}
+
+// CPU 和 GC 使用同一进程两次累计计数之差，堆净变化允许为负数。
+function suiteMetrics(start, end) {
+  const delta = (key, signed = false) => Number.isFinite(start[key]) && Number.isFinite(end[key])
+    && (signed || end[key] >= start[key]) ? end[key] - start[key] : null;
+  return { windowMs: delta('time'), cpuMs: delta('cpuMs'), heapDelta: delta('heapUsed', true),
+    gcCount: delta('gcCount'), gcMs: delta('gcTime'), cpuUnavailable: Boolean(start.cpuError || end.cpuError) };
+}
+
 class RuntimeWorkbench {
-  constructor({ confirmSshHost, requestRuntimeSource } = {}) {
+  constructor({ confirmSshHost, requestRuntimeSource, resolveJfr } = {}) {
+    this.resolveJfr = resolveJfr ?? (() => 'jfr');
     this.operations = new Map();
     this.session = null;
     this.attaching = false;
@@ -319,6 +380,17 @@ class RuntimeWorkbench {
       case 'suite': return this.runSuite(data, signal, emit);
       case 'captureClass': return this.captureArtifact(data, signal, emit);
       case 'profile': return this.captureArtifact(data, signal, emit);
+      case 'analyzeJfr': {
+        const profile = this.profiles.get('jfr');
+        if (!profile || profile.filename !== data.filename) throw new Error('请先录制 JFR 并选择当前采集结果');
+        if (this.analyzingJfr) throw new Error('已有 JFR 正在分析');
+        this.analyzingJfr = true;
+        try {
+          return await analyzeJfr(profile.contents, this.resolveJfr(), signal, emit);
+        } finally {
+          this.analyzingJfr = false;
+        }
+      }
       case 'inventory': return this.inventory(data, signal, emit);
       case 'actuator': return this.request({ ...data, method: 'GET', path: actuatorPath(data) }, signal);
       case 'loki': return queryLoki(data, signal);
@@ -527,6 +599,7 @@ class RuntimeWorkbench {
       }
       const properties = [
         'arthas.config.overrideAll=true',
+        'arthas.checkLatestVersion=false',
         'arthas.ip=127.0.0.1',
         'arthas.telnetPort=-1',
         'arthas.httpPort=' + session.port,
@@ -570,7 +643,8 @@ class RuntimeWorkbench {
         session.targetArtifactsCreated = true;
       }
       this.session = session;
-      return { pid: session.pid, version: ARTHAS_VERSION, patchEnabled: session.patchEnabled };
+      return { pid: session.pid, version: ARTHAS_VERSION, patchEnabled: session.patchEnabled,
+        flameSupported: !windowsJvm && (!local || process.platform !== 'win32') };
     } catch (error) {
       if (created) {
         try {
@@ -760,22 +834,43 @@ class RuntimeWorkbench {
 
   async diagnose(data, signal, emit) {
     const session = this.requireSession(data);
+    const observing = OBSERVATIONS.has(data.type);
     if (session.borrowed) {
-      if (data.type === 'trace') throw new Error('已有 Arthas 连接仅支持查询诊断');
+      if (observing || data.type === 'lines') throw new Error('已有 Arthas 连接仅支持查询诊断');
       const proof = await this.arthas(session, { action: 'exec', command: 'session', execTimeout: 4000 }, { signal });
       this.checkIdentity(session, checkArthasResult(proof));
     }
-    const command = arthasCommand(data);
-    if ((data.type === 'source' || data.type === 'trace') && session.hotPatch?.className === data.className) {
-      throw new Error('请先恢复该类的原 class，再执行反编译或追踪');
+    const read = async (command) => {
+      const response = await this.arthas(session, { action: 'exec', command, execTimeout: 6500 }, { signal, timeout: 11000 });
+      // 4.3.6 将无阻塞持锁者作为非零状态返回，只识别这个明确结果。
+      if (command === 'thread -b' && response.state === 'SUCCEEDED'
+          && response.body?.results?.length === 1 && response.body.results[0].type === 'status'
+          && response.body.results[0].statusCode === 1 && response.body.results[0].message === NO_BLOCKING_THREAD) return [];
+      return checkArthasResult(response).filter((row) => row.type !== 'status');
+    };
+    if (data.type === 'dashboard') return dashboardSnapshot(read, signal);
+    if (data.type === 'locks') {
+      const owners = await read('thread -b');
+      const owner = owners.find((row) => row.blockingLockInfo)?.blockingLockInfo;
+      if (owners.length && !owner?.threadInfo) throw new Error('无法识别持锁线程信息');
+      const blocked = (await read('thread --state BLOCKED')).find((row) => row.type === 'thread');
+      if (!Array.isArray(blocked?.threadStats)) throw new Error('无法识别阻塞线程列表');
+      return { owner, blocked: blocked.threadStats, count: blocked.threadStateCount?.BLOCKED ?? blocked.threadStats.length };
     }
-    if (data.type === 'trace') {
+    const command = arthasCommand(data);
+    if ((data.type === 'source' || data.type === 'lines' || observing) && session.hotPatch?.className === data.className) {
+      throw new Error('请先恢复该类的原 class，再执行反编译或方法采集');
+    }
+    if (observing) {
       if (session.artifact) throw new Error('请先结束当前 class 或性能采集');
       return this.observe(session, command, data, signal, emit);
     }
-    const read = async (command) => checkArthasResult(await this.arthas(session,
-      { action: 'exec', command, execTimeout: 6500 }, { signal, timeout: 11000 })).filter((row) => row.type !== 'status');
     const rows = await read(command);
+    if (data.type === 'lines') {
+      const methods = rows.filter((row) => row.type === 'line-list' && row.lines?.length);
+      if (!methods.length) throw new Error('找不到可探测行，请核对方法、类加载器和 class 行号调试信息');
+      return methods;
+    }
     return data.type === 'methods' ? describeRuntimeMethods(rows, read, signal) : rows;
   }
 
@@ -818,11 +913,17 @@ class RuntimeWorkbench {
         if (enhancement && !ready) {
           if (enhancement.success === false || enhancement.effect?.methodCount === 0) throw new Error('未找到可采集的目标方法');
           ready = true;
-          emit('status', '方法采集已启动。请在 ' + OBSERVE_SECONDS + ' 秒内触发请求');
+          emit('status', data.type === 'monitor'
+            ? '方法统计已启动，每 ' + MONITOR_INTERVAL + ' 秒汇总一次，最多 ' + MONITOR_CYCLES + ' 期。请触发目标方法。'
+            : '方法采集已启动。请在 ' + OBSERVE_SECONDS + ' 秒内触发请求');
         }
-        for (const row of rows.filter((item) => item.type === 'trace')) {
+        for (const row of rows.filter((item) => item.type === data.type)) {
+          if (data.type === 'monitor') {
+            if (!Array.isArray(row.monitorDataList)) throw new Error('无法识别方法统计结果');
+            if (!row.monitorDataList.length) continue;
+          }
           matched++;
-          emit('trace', row);
+          emit(data.type, data.type === 'line' || data.type === 'watch' ? probeResult(row) : row);
         }
         if (rows.some((item) => item.type === 'status')) {
           completed = true;
@@ -830,7 +931,7 @@ class RuntimeWorkbench {
         }
       }
       if (signal.aborted) throw new Error('操作已取消');
-      if (completed && !ready && !matched) throw new Error('未找到可采集的目标方法');
+      if (!ready && !matched) throw new Error('未确认方法采集启动，请检查目标方法与连接状态');
       return { matched };
     } finally {
       clearTimeout(timer);
@@ -924,6 +1025,9 @@ class RuntimeWorkbench {
     const session = this.requireSession(data);
     if (session.borrowed) throw new Error('已有 Arthas 连接仅支持查询诊断');
     if (session.container === WINDOWS_JVM) throw new Error('Windows 宿主机暂不支持文件采集');
+    if (data.action === 'profile' && data.type === 'flame' && session.container === LOCAL_JVM && process.platform === 'win32') {
+      throw new Error('Windows JVM 不支持 Arthas 火焰图，请改用 JFR');
+    }
     if (session.observing || session.artifact) throw new Error('当前 JVM 已有诊断采集，请先结束该任务');
     session.artifact = true;
     const access = this.artifactAccess(session);
@@ -1092,6 +1196,33 @@ class RuntimeWorkbench {
   async runSuite(data, signal, emit) {
     const suite = normalizeSuite(data.suite);
     if (!suite.cases.length) throw new Error('请先添加请求用例');
+    if (data.measureJvm !== true) return this.executeSuite(data, suite, signal, emit);
+    const session = this.requireSession(data);
+    if (session.borrowed || session.container === WINDOWS_JVM) throw new Error('该连接方式不支持回归性能采集');
+    if (session.observing || session.artifact) throw new Error('请先结束当前采集或补丁操作');
+    session.artifact = true;
+    try {
+      const access = this.artifactAccess(session);
+      const measure = () => dashboardSnapshot((command) => access.exec(command, signal), signal, true);
+      emit('status', '采集请求前的 JVM 指标…');
+      const start = await measure();
+      const run = await this.executeSuite(data, suite, signal, emit);
+      emit('status', '采集请求后的 JVM 指标…');
+      try {
+        run.performance = suiteMetrics(start, await measure());
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // 业务请求已执行，不为补齐性能数据自动重放。
+        run.performanceError = '请求已执行，结束快照获取失败：' + throwableMessage(error).slice(0, 180);
+      }
+      run.patchClass = session.hotPatch?.className;
+      return run;
+    } finally {
+      session.artifact = false;
+    }
+  }
+
+  async executeSuite(data, suite, signal, emit) {
     const target = await this.target(data, signal);
     const results = [];
     for (const [index, test] of suite.cases.entries()) {

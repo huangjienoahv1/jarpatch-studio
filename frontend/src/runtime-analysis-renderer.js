@@ -262,6 +262,14 @@ window.createRuntimeAnalysis = function createRuntimeAnalysis(context) {
   bind('RunCandidate', () => runSuite('after'));
   bind('CancelSuite', () => cancel('suite'));
 
+  function setFlameSupport(supported) {
+    const type = view('ProfileType');
+    type.querySelector('option[value="flame"]').disabled = !supported;
+    if (!supported) type.value = 'jfr';
+    view('FlameHint').hidden = supported;
+    view('ProfileEventField').hidden = type.value !== 'flame';
+  }
+
   view('ProfileType').addEventListener('change', () => { view('ProfileEventField').hidden = view('ProfileType').value !== 'flame'; });
   bind('Profile', async () => {
     view('ProfileStatus').textContent = '正在启动采集…';
@@ -273,7 +281,7 @@ window.createRuntimeAnalysis = function createRuntimeAnalysis(context) {
       profiles[result.type] = { ...result, capturedAt: new Date().toISOString() };
       view('ProfileStatus').textContent = '采集完成';
       view('ProfileOutput').textContent = Object.values(profiles)
-        .map((item) => item.label + ' · ' + item.duration + ' 秒 · ' + item.size + ' 字节\n' + item.filename).join('\n\n');
+        .map((item) => item.label + (item.event ? ' / ' + item.event : '') + ' · ' + item.duration + ' 秒 · ' + item.size + ' 字节\n' + item.filename).join('\n\n');
     } catch (error) {
       const canceled = error.message.includes('操作已取消');
       view('ProfileStatus').textContent = canceled ? '采集已取消' : '采集失败';
@@ -313,5 +321,5 @@ window.createRuntimeAnalysis = function createRuntimeAnalysis(context) {
   });
 
   fillOptions(view('ComparisonEntry'), [], String, String, '暂无包内候选');
-  return { sync, resetComparison, resetRequest, setRequest, clearCredentials: () => { view('SuiteCredentials').value = ''; } };
+  return { sync, setFlameSupport, resetComparison, resetRequest, setRequest, clearCredentials: () => { view('SuiteCredentials').value = ''; } };
 };

@@ -188,8 +188,13 @@ public class CompileService {
      * @throws InterruptedException javac 被中断时抛出
      */
     public OperationResult compile(ProjectRecord project, String taskId) throws IOException, InterruptedException {
+        return compile(project, taskId, null);
+    }
+
+    /** 将桌面端已确认的补丁版本带入项目锁，禁止旧源码静默覆盖后来写回的类。 */
+    public OperationResult compile(ProjectRecord project, String taskId, String approval) throws IOException, InterruptedException {
         try {
-            return projectOperationLockService.runExclusive(project.getId(), () -> compileWithinLock(project, taskId));
+            return projectOperationLockService.runExclusive(project.getId(), () -> compileWithinLock(project, taskId, approval));
         } catch (IllegalStateException exception) {
             // 锁拒绝发生在 prepare 之前，前端预创建任务仍是运行中；只有锁拒绝需要在此终结任务，
             // 操作内部的失败已在 compileWithinLock 的 catch 中标记，避免留下悬挂的运行中任务。
@@ -209,7 +214,7 @@ public class CompileService {
      * @throws IOException          文件读写失败时抛出
      * @throws InterruptedException javac 被中断时抛出
      */
-    private OperationResult compileWithinLock(ProjectRecord project, String taskId)
+    private OperationResult compileWithinLock(ProjectRecord project, String taskId, String approval)
             throws IOException, InterruptedException {
         TaskRecord task = taskService.prepare(taskId, project.getId(), TASK_TYPE_COMPILE, MESSAGE_COMPILE_START);
         Path compileRunDir = null;
@@ -271,6 +276,12 @@ public class CompileService {
             taskService.running(task, PROGRESS_PREPARE_COMMIT, MESSAGE_COMPILE_PREPARE_COMMIT);
             taskService.ensureNotCancelled(task.getId());
             var plan = sourceArtifacts.plan(project, pathsByTarget, compiledOutputs, compileRunDir, false);
+            var patched = compiledArtifactRepository.activePatchPaths(project.getId());
+            var protectedPaths = new HashSet<>(patched);
+            var conflicts = collectArtifactPaths(project, compiledOutputs).stream().filter(protectedPaths::contains).toList();
+            if (!conflicts.isEmpty() && !compileArtifactCommitter.patchApproval(project, patched).equals(approval)) {
+                throw new IllegalStateException("编译将覆盖独立补丁，请重新确认 " + conflicts);
+            }
             compileCommit = compileArtifactCommitter.prepare(
                     project, compiledOutputs, plan.removed(), compileRunDir.resolve(BACKUP_DIR));
 
